@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BookResult, BookSource } from '@/services/bookSearch/types';
 import { searchBooks } from '@/services/bookSearch';
 
+const DEFAULT_SOURCES: BookSource[] = ['annas', 'libgen', 'zlibrary'];
+
 interface UseBookSearchOptions {
   sources?: BookSource[];
   debounceMs?: number;
@@ -13,7 +15,7 @@ export function useBookSearch(
   options: UseBookSearchOptions = {},
 ) {
   const {
-    sources = ['annas', 'libgen', 'zlibrary'] as BookSource[],
+    sources = DEFAULT_SOURCES,
     debounceMs = 500,
     limit = 20,
   } = options;
@@ -51,7 +53,17 @@ export function useBookSearch(
         });
         if (controller.signal.aborted) return;
 
-        setResults(providers.flatMap((p) => p.results));
+        const flat = providers.flatMap((p) => p.results);
+        const priority: Record<string, number> = {
+          annas: 0,
+          libgen: 1,
+          zlibrary: 2,
+        };
+        flat.sort(
+          (a, b) => (priority[a.source] ?? 9) - (priority[b.source] ?? 9),
+        );
+
+        setResults(flat);
         setWarnings(
           providers
             .filter((p) => p.errors?.length)

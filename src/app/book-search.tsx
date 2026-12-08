@@ -39,7 +39,7 @@ export default function BookSearchScreen() {
         data={results}
         keyExtractor={(item, idx) => `${item.id}-${idx}`}
         renderItem={({ item }) => <BookRow book={item} />}
-        ListEmptyComponent={!loading ? <Text style={styles.empty}>No results</Text> : null}
+        ListEmptyComponent={!loading ? <Text style={styles.empty}>No results</Text> : undefined}
         onRefresh={refresh}
         refreshing={loading}
       />

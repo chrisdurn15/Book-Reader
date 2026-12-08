@@ -1,5 +1,9 @@
 import { BookResult, SearchOptions } from '../types';
 
+const html = await response.text();
+console.log('[LibGen] html length:', html.length); // should be > 10_000 for a real page
+const parsed = parseLibGenHtml(html, mirror).slice(0, limit);
+
 const MIRRORS = ['https://libgen.li', 'https://libgen.is', 'https://libgen.rs'];
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +

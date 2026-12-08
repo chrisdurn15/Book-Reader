@@ -1928,7 +1928,7 @@ async function searchAnnas(q: string, webViewRef: React.RefObject<WebView>): Pro
   });
 }
 
-async function searchSource(src: SourceKey, q: string): Promise<SearchResult[]> {
+async function searchSource(src: SourceKey, q: string, scraperRef: React.RefObject<WebView<{}>>): Promise<SearchResult[]> {
   const words = cleanQuery(q);
   if (words.length === 0) return [];
   const text = words.join(' ');
@@ -1994,7 +1994,7 @@ async function searchSource(src: SourceKey, q: string): Promise<SearchResult[]> 
     return searchLibgen(text);
   }
   if (src === 'annas') {
-    return searchAnnas(text);
+    return searchAnnas(text, scraperRef);
   }
   if (src === 'zlibrary') {
     return searchZlibrary(text);
@@ -2473,6 +2473,7 @@ export default function ReaderScreen() {
   const insets = useSafeAreaInsets();
   const { width: winW } = useWindowDimensions();
   const webRef = useRef<WebView<{}>>(null);
+  const scraperRef = useRef<WebView<{}>>(null);
   const listRef = useRef<FlatList<Block>>(null);
   const spreadRef = useRef<FlatList<number>>(null);
   const pagesRef = useRef<RawItem[][]>([]);
@@ -2774,7 +2775,7 @@ export default function ReaderScreen() {
     await Promise.all(
       active.map(async (src, i) => {
         try {
-          lists[i] = await searchSource(src.key, q);
+          lists[i] = await searchSource(src.key, q, scraperRef);
           if (lists[i].length === 0) notes[i] = src.label + ': no results';
           counts[i] = src.label + '=' + lists[i].length;
         } catch (e) {
@@ -3218,9 +3219,18 @@ export default function ReaderScreen() {
     ? curSrc + 1 + ' / ' + totalSrcRef.current
     : book.pages[curPage]?.label ?? '';
 
-  return (
+    return (
     <View style={[styles.screen, { backgroundColor: theme.bg, paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
+
+      {/* HIDDEN WEBVIEW FOR ANNA'S ARCHIVE */}
+      <WebView
+        ref={scraperRef}
+        source={{ html: '<html><body></body></html>' }}
+        style={{ width: 0, height: 0, opacity: 0, position: 'absolute' }}
+        javaScriptEnabled={true}
+        domStorageEnabled={true}
+      />
 
       {showTopRow && (
         <View style={styles.topRow}>

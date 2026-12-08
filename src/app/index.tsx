@@ -3150,7 +3150,7 @@ export default function ReaderScreen() {
         <WebView
           ref={scraperRef}
           source={{ uri: scraperUrl }}
-          style={{ width: 0, height: 0, opacity: 0, position: 'absolute' }}
+          style={{ position: 'absolute', top: -1000, left: -1000, width: 100, height: 100, opacity: 0 }}
           javaScriptEnabled={true}
           domStorageEnabled={true}
           originWhitelist={['*']} // <--- ADD THIS

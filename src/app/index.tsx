@@ -14,6 +14,7 @@ import {
   TextInput,
   useWindowDimensions,
   View,
+  ListViewToken,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Stack } from 'expo-router';
@@ -2174,7 +2175,7 @@ const CACHE_V = 1;
 export default function ReaderScreen() {
   const insets = useSafeAreaInsets();
   const { width: winW } = useWindowDimensions();
-  const webRef = useRef<WebView>(null);
+  const webRef = useRef<WebView<{}>>(null);
   const listRef = useRef<FlatList<Block>>(null);
   const spreadRef = useRef<FlatList<number>>(null);
   const pagesRef = useRef<RawItem[][]>([]);
@@ -2234,11 +2235,11 @@ export default function ReaderScreen() {
   const drawerW = Math.min(380, winW * 0.86);
 
   const onViewable = useRef(
-    ({ viewableItems }: { viewableItems: Array<{ item: Block; index: number | null }> }) => {
-      const first = viewableItems.find((v) => v.item);
+    ({ viewableItems }: { viewableItems: ListViewToken[] }) => {
+      const first = viewableItems.find((v) => v.item)?.item as Block | undefined;
       if (first) {
-        currentPageRef.current = first.item.page;
-        setCurPage(first.item.page);
+        currentPageRef.current = first.page;
+        setCurPage(first.page);
       }
     }
   ).current;
@@ -2920,7 +2921,7 @@ export default function ReaderScreen() {
       )}
 
       <View pointerEvents={origActive ? 'auto' : 'none'} style={origActive ? styles.viewerFull : styles.hiddenWrap}>
-        <WebView
+        <WebView<{}>
           ref={webRef}
           source={{ html: VIEWER_HTML }}
           originWhitelist={['*']}
@@ -3324,7 +3325,7 @@ const styles = StyleSheet.create({
   chip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, borderWidth: 1 },
   switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 14 },
   smallNote: { fontSize: 13, lineHeight: 18, marginTop: 8 },
-  panel: { ...StyleSheet.absoluteFillObject },
+  panel: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   panelHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingVertical: 12 },
   panelBack: { fontSize: 16, fontWeight: '600' },
   panelTitle: { fontSize: 18, fontWeight: '700' },

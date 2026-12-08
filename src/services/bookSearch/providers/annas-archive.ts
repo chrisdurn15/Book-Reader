@@ -169,7 +169,7 @@ function parseAnnasHtml(html: string, baseUrl: string): BookResult[] {
       extension: meta.extension,
       size: meta.size,
       detailUrl: `${baseUrl}/md5/${md5}`,
-      source: 'annas' as any, // widen BookSource later if you want it first-class
+      source: 'annas', // widen BookSource later if you want it first-class
     });
   }
 

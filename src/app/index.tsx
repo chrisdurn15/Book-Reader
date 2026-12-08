@@ -2389,7 +2389,7 @@ export default function ReaderScreen() {
   const insets = useSafeAreaInsets();
   const { width: winW } = useWindowDimensions();
   const webRef = useRef<WebView<{}>>(null);
-  const scraperRef = useRef<WebView>(null);
+  const scraperRef = useRef<WebView<{}>>(null);
   const annasResolverRef = useRef<((results: SearchResult[]) => void) | null>(null);
   const [scraperUrl, setScraperUrl] = useState<string | null>(null);
   const listRef = useRef<FlatList<Block>>(null);
@@ -3229,7 +3229,7 @@ export default function ReaderScreen() {
             }, 3000);
           }
         }}
-        onMessage={(event) => {
+        onMessage={(event: WebViewMessageEvent) => {
           try {
             const data = JSON.parse(event.nativeEvent.data);
             if (data.type === 'annas-results' && annasResolverRef.current) {

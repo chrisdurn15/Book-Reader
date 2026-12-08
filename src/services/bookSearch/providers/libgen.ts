@@ -1,6 +1,19 @@
 import { BookResult, SearchOptions } from '../types';
 
-const MIRRORS = ['https://libgen.li', 'https://libgen.is', 'https://libgen.rs'];
+// Expanded mirror list — verified/active as of late 2026.
+// Includes the libgen.li family (.li, .vg, .la, .bz, .gl) plus older .is/.rs/.st/.gs.
+const MIRRORS = [
+  'https://libgen.li',
+  'https://libgen.vg',
+  'https://libgen.la',
+  'https://libgen.bz',
+  'https://libgen.gl',
+  'https://libgen.is',
+  'https://libgen.rs',
+  'https://libgen.st',
+  'https://libgen.gs',
+];
+
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -59,14 +72,13 @@ function resolveUrl(href: string, baseUrl: string): string {
 }
 
 const MIRROR_LABEL_RE =
-  /^(libgen(\.[a-z]+)?|library\.lol|libgen\.gs|libgen\.pm|libgen\.is|libgen\.rs|libgen\.li|libgen\.lc|cdn|torrent|torrents|magzdb|nexus|1lib|z-lib|zlibrary)$/i;
+  /^(libgen(\.[a-z]+)?|library\.lol|libgen\.gs|libgen\.pm|libgen\.is|libgen\.rs|libgen\.li|libgen\.lc|libgen\.vg|libgen\.la|libgen\.bz|libgen\.gl|libgen\.st|cdn|torrent|torrents|magzdb|nexus|1lib|z-lib|zlibrary)$/i;
 const DOWNLOAD_HREF_RE = /\/(get\.php|ads\.php|torrents?\.php|\/main\/)/i;
 
 function parseLibGenHtml(html: string, baseUrl: string): BookResult[] {
   const anchorRe = /<a\s+([^>]*)>([\s\S]*?)<\/a>/gi;
   const md5Re = /[?&]md5=([a-f0-9]{32})/i;
 
-  // Pass 1: for each md5, keep the anchor whose text is longest and is not a mirror label.
   const byMd5 = new Map<string, { title: string; href: string }>();
   let m: RegExpExecArray | null;
   while ((m = anchorRe.exec(html))) {
@@ -90,7 +102,6 @@ function parseLibGenHtml(html: string, baseUrl: string): BookResult[] {
     }
   }
 
-  // Pass 2: for each md5, locate its <tr> to pull author/year/lang/size/extension.
   const results: BookResult[] = [];
   for (const [md5, { title, href }] of byMd5) {
     let author = '';
@@ -99,7 +110,6 @@ function parseLibGenHtml(html: string, baseUrl: string): BookResult[] {
     let size: string | undefined;
     let extension: string | undefined;
 
-    // Find the first <tr> that contains this md5.
     let searchFrom = 0;
     let rowHtml = '';
     while (true) {
@@ -121,7 +131,6 @@ function parseLibGenHtml(html: string, baseUrl: string): BookResult[] {
       let cm: RegExpExecArray | null;
       while ((cm = cellRe.exec(rowHtml))) cells.push(cm[1]);
 
-      // Author lives after <br> inside the title cell.
       for (const c of cells) {
         if (c.toLowerCase().includes(`md5=${md5}`)) {
           const br = c.match(/<br[^>]*\/?>([\s\S]*?)(?:<br|<\/td>|$)/i);
@@ -130,7 +139,6 @@ function parseLibGenHtml(html: string, baseUrl: string): BookResult[] {
         }
       }
 
-      // Year / language / size / extension sniffed from any cell.
       for (const c of cells) {
         const t = stripTags(c);
         if (!year && /^(19|20)\d{2}$/.test(t)) year = t;

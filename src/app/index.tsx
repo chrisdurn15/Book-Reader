@@ -3254,6 +3254,99 @@ export default function ReaderScreen() {
           }}
         />
       )}
+
+      {showTopRow && (
+        <View style={styles.topRow}>
+          <Pressable onPress={openMenu} hitSlop={10} style={styles.menuButton} accessibilityRole="button" accessibilityLabel="Open menu">
+            <View style={[styles.menuLine, { backgroundColor: theme.text }]} />
+            <View style={[styles.menuLine, { backgroundColor: theme.text }]} />
+            <View style={[styles.menuLine, { backgroundColor: theme.text }]} />
+          </Pressable>
+          <Text numberOfLines={1} style={[styles.topTitle, { color: theme.muted }]}>{fileName ?? ''}</Text>
+          <Text style={[styles.topCounter, { color: theme.muted }]}>{counter}</Text>
+        </View>
+      )}
+
+      <View pointerEvents={origActive ? 'auto' : 'none'} style={origActive ? styles.viewerFull : styles.hiddenWrap}>
+        <WebView<{}>
+          ref={webRef}
+          source={{ html: VIEWER_HTML }}
+          originWhitelist={['*']}
+          onMessage={onMessage}
+          style={origActive ? styles.webFull : styles.hiddenWeb}
+          showsVerticalScrollIndicator={false}
+          showsHorizontalScrollIndicator={false}
+          contentInsetAdjustmentBehavior="never"
+        />
+      </View>
+
+      {docLoading && origActive && (
+        <View style={[styles.center, { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }]} pointerEvents="none">
+          <ActivityIndicator color={theme.muted} />
+          <Text style={[styles.hint, { color: theme.muted }]}>Loading original pages...</Text>
+        </View>
+      )}
+
+      {!panel && status && (
+        <View style={styles.center}>
+          <ActivityIndicator color={theme.muted} />
+          <Text style={[styles.hint, { color: theme.muted }]}>{status}</Text>
+        </View>
+      )}
+
+      {!panel && !status && error && (
+        <View style={styles.center}>
+          <Text style={[styles.hint, { color: theme.muted }]}>{error}</Text>
+        </View>
+      )}
+
+      {!panel && !status && !error && !book && (
+        <View style={styles.center}>
+          <Text style={[styles.hint, { color: theme.muted }]}>
+            Open the menu to open a PDF, browse your library, or find books to download.
+          </Text>
+        </View>
+      )}
+
+      {!status && book && viewMode === 'scroll' && (
+        <FlatList
+          ref={listRef}
+          style={styles.list}
+          data={book.flat}
+          extraData={fontSize + themeKey + serif}
+          keyExtractor={(_, i) => String(i)}
+          initialNumToRender={10}
+          maxToRenderPerBatch={10}
+          windowSize={5}
+          removeClippedSubviews
+          updateCellsBatchingPeriod={50}
+          contentContainerStyle={styles.page}
+          onViewableItemsChanged={onViewable}
+          viewabilityConfig={viewConfig}
+          onScrollToIndexFailed={(info) => {
+            listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
+            setTimeout(() => {
+              listRef.current?.scrollToIndex({ index: info.index, animated: false });
+            }, 150);
+          }}
+          ListHeaderComponent={
+            <View>
+              {fileName && <Text style={[styles.title, { color: theme.text, fontFamily }]}>{fileName}</Text>}
+              {book.note && <Text style={[styles.note, { color: theme.muted }]}>{book.note}</Text>}
+              {book.toc.length > 0 && (
+                <View style={styles.toc}>
+                  <Text style={[styles.tocHeading, { color: theme.text, fontFamily }]}>Contents</Text>
+                  {renderTocRows()}
+                </View>
+              )}
+            </View>
+          }
+          renderItem={({ item }) => (
+            <PageBlock block={item} f={fontSize} theme={theme} fontFamily={fontFamily} onToggleBar={toggleBar} />
+          )}
+        />
+      )}
+
       {!status && book && viewMode === 'pages' && (
         <View
           style={styles.list}

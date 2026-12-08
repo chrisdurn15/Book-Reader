@@ -1732,13 +1732,16 @@ async function searchLibgen(q: string): Promise<SearchResult[]> {
       '&columns[]=t&columns[]=a&objects[]=f&open=0&res=25&view=simple&phrase=1';
     const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
     const html = await getTextWithUA(url, UA);
+    
+    console.log('[LibGen] mirror:', base, 'html length:', html.length); // <--- ADD THIS
+    
     const rows = parseLibgenHtml(html);
     return rows.map((r) => libgenResult(r, base));
-  } catch {
+  } catch (e: any) {
+    console.log('[LibGen] error:', e.message); // <--- ADD THIS
     return [];
   }
 }
-
 // === ZLIB ===
 let zlibAuth: { userid: string; userkey: string } | null = null;
 export function setZlibAuth(userid: string, userkey: string) {
@@ -3150,12 +3153,17 @@ export default function ReaderScreen() {
           style={{ width: 0, height: 0, opacity: 0, position: 'absolute' }}
           javaScriptEnabled={true}
           domStorageEnabled={true}
+          originWhitelist={['*']} // <--- ADD THIS
+          onError={(e) => console.warn('[Anna] WebView Error:', e.nativeEvent)}
+          onHttpError={(e) => console.warn('[Anna] WebView HTTP Error:', e.nativeEvent)}
           onLoadEnd={() => {
-            // Poll every 2 seconds for up to 15 seconds to check if results are ready
             const interval = setInterval(() => {
               const script = `
                 (function() {
-                  if (!document.body || document.body.innerText.includes('Checking your browser')) return;
+                  if (document.body && document.body.innerText.includes('Checking your browser')) {
+                    window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'debug', msg: 'Cloudflare challenge in progress...' }));
+                    return;
+                  }
                   
                   const results = [];
                   const seen = new Set();
@@ -3219,6 +3227,10 @@ export default function ReaderScreen() {
                       type: 'annas-results',
                       results: results
                     }));
+                  } else if (document.body && document.body.innerText.includes('No files found')) {
+                    window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'annas-results', results: [] }));
+                  } else {
+                    window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'debug', msg: 'Page loaded, but 0 results parsed. Length: ' + document.body.innerText.length }));
                   }
                 })();
               `;
@@ -3230,108 +3242,18 @@ export default function ReaderScreen() {
           onMessage={(event: WebViewMessageEvent) => {
             try {
               const data = JSON.parse(event.nativeEvent.data);
+              if (data.type === 'debug') {
+                console.log('[Anna Debug]', data.msg);
+              }
               if (data.type === 'annas-results' && annasResolverRef.current) {
                 annasResolverRef.current(data.results);
                 annasResolverRef.current = null;
-                setScraperUrl(null); // Unmount WebView
+                setScraperUrl(null);
               }
             } catch (e) {}
           }}
         />
       )}
-
-      {showTopRow && (
-        <View style={styles.topRow}>
-          <Pressable onPress={openMenu} hitSlop={10} style={styles.menuButton} accessibilityRole="button" accessibilityLabel="Open menu">
-            <View style={[styles.menuLine, { backgroundColor: theme.text }]} />
-            <View style={[styles.menuLine, { backgroundColor: theme.text }]} />
-            <View style={[styles.menuLine, { backgroundColor: theme.text }]} />
-          </Pressable>
-          <Text numberOfLines={1} style={[styles.topTitle, { color: theme.muted }]}>{fileName ?? ''}</Text>
-          <Text style={[styles.topCounter, { color: theme.muted }]}>{counter}</Text>
-        </View>
-      )}
-
-      <View pointerEvents={origActive ? 'auto' : 'none'} style={origActive ? styles.viewerFull : styles.hiddenWrap}>
-        <WebView<{}>
-          ref={webRef}
-          source={{ html: VIEWER_HTML }}
-          originWhitelist={['*']}
-          onMessage={onMessage}
-          style={origActive ? styles.webFull : styles.hiddenWeb}
-          showsVerticalScrollIndicator={false}
-          showsHorizontalScrollIndicator={false}
-          contentInsetAdjustmentBehavior="never"
-        />
-      </View>
-
-      {docLoading && origActive && (
-        <View style={[styles.center, { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }]} pointerEvents="none">
-          <ActivityIndicator color={theme.muted} />
-          <Text style={[styles.hint, { color: theme.muted }]}>Loading original pages...</Text>
-        </View>
-      )}
-
-      {!panel && status && (
-        <View style={styles.center}>
-          <ActivityIndicator color={theme.muted} />
-          <Text style={[styles.hint, { color: theme.muted }]}>{status}</Text>
-        </View>
-      )}
-
-      {!panel && !status && error && (
-        <View style={styles.center}>
-          <Text style={[styles.hint, { color: theme.muted }]}>{error}</Text>
-        </View>
-      )}
-
-      {!panel && !status && !error && !book && (
-        <View style={styles.center}>
-          <Text style={[styles.hint, { color: theme.muted }]}>
-            Open the menu to open a PDF, browse your library, or find books to download.
-          </Text>
-        </View>
-      )}
-
-      {!status && book && viewMode === 'scroll' && (
-        <FlatList
-          ref={listRef}
-          style={styles.list}
-          data={book.flat}
-          extraData={fontSize + themeKey + serif}
-          keyExtractor={(_, i) => String(i)}
-          initialNumToRender={10}
-          maxToRenderPerBatch={10}
-          windowSize={5}
-          removeClippedSubviews
-          updateCellsBatchingPeriod={50}
-          contentContainerStyle={styles.page}
-          onViewableItemsChanged={onViewable}
-          viewabilityConfig={viewConfig}
-          onScrollToIndexFailed={(info) => {
-            listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
-            setTimeout(() => {
-              listRef.current?.scrollToIndex({ index: info.index, animated: false });
-            }, 150);
-          }}
-          ListHeaderComponent={
-            <View>
-              {fileName && <Text style={[styles.title, { color: theme.text, fontFamily }]}>{fileName}</Text>}
-              {book.note && <Text style={[styles.note, { color: theme.muted }]}>{book.note}</Text>}
-              {book.toc.length > 0 && (
-                <View style={styles.toc}>
-                  <Text style={[styles.tocHeading, { color: theme.text, fontFamily }]}>Contents</Text>
-                  {renderTocRows()}
-                </View>
-              )}
-            </View>
-          }
-          renderItem={({ item }) => (
-            <PageBlock block={item} f={fontSize} theme={theme} fontFamily={fontFamily} onToggleBar={toggleBar} />
-          )}
-        />
-      )}
-
       {!status && book && viewMode === 'pages' && (
         <View
           style={styles.list}

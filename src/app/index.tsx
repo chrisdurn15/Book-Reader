@@ -1813,28 +1813,52 @@ async function searchZlibrary(q: string): Promise<SearchResult[]> {
 }
 
 // === ANNAS ===
+// === ANNAS ===
 async function searchAnnas(q: string): Promise<SearchResult[]> {
   const words = cleanQuery(q);
   if (!words.length) return [];
   const text = words.join(' ');
-  const bases = ['https://annas-archive.org', 'https://annas-archive.gl', 'https://annas-archive.li'];
-  const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+  
+  // Added more mirrors and removed display=table just in case it's breaking
+  const bases = [
+    'https://annas-archive.org', 
+    'https://annas-archive.se',
+    'https://annas-archive.li',
+    'https://annas-archive.gl'
+  ];
   
   for (const base of bases) {
     try {
-      const url = base + '/search?q=' + encodeURIComponent(text) + '&display=table';
+      const url = base + '/search?q=' + encodeURIComponent(text);
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 15000);
+      
       let html = '';
       try {
-        const r = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': UA } });
+        // Added full browser headers to bypass Cloudflare
+        const r = await fetch(url, { 
+          signal: ctrl.signal, 
+          headers: { 
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.5'
+          } 
+        });
+        
+        console.log(`[Anna] ${base} status: ${r.status}`);
         if (!r.ok) throw new Error('HTTP ' + r.status);
+        
         html = await r.text();
+        console.log(`[Anna] ${base} html length: ${html.length}`);
       } finally {
         clearTimeout(timer);
       }
       
-      if (html.length < 2000) continue;
+      // Cloudflare challenge pages are usually tiny (< 2000 chars)
+      if (html.length < 2000) {
+        console.warn(`[Anna] ${base} blocked (short response)`);
+        continue;
+      }
       
       const results: SearchResult[] = [];
       const seen = new Set<string>();
@@ -1902,9 +1926,10 @@ async function searchAnnas(q: string): Promise<SearchResult[]> {
         });
       }
       
+      console.log(`[Anna] ${base} parsed ${results.length} results`);
       if (results.length > 0) return results;
-    } catch {
-      // try next base
+    } catch (e: any) {
+      console.warn(`[Anna] ${base} failed:`, e.message);
     }
   }
   return [];

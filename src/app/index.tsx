@@ -1290,7 +1290,7 @@ function buildBook(rawPages: RawItem[][], outline: OutlineItem[]): Book {
 
   return { kind: 'pdf', pages: bookPages, flat, flatStart, srcOf, pageOfSrc, toc, links, note };
 }// ---- Finding books online ---------------------------------------------------------------
-type SourceKey = 'ia' | 'ol' | 'gutenberg' | 'commons' | 'oapen' | 'doab' | 'arxiv' | 'nasa' | 'libgen' | 'zlibrary'; // === LIBGEN+ZLIB ===
+type SourceKey = 'ia' | 'ol' | 'gutenberg' | 'commons' | 'oapen' | 'doab' | 'google' | 'wikisource' | 'arxiv' | 's2' | 'nasa' | 'libgen' | 'zlibrary'; // === LIBGEN+ZLIB ===
 type SearchResult = {
   format?: 'pdf' | 'epub';
   key: string;
@@ -1304,6 +1304,8 @@ type SearchResult = {
   size: number | null;
   detail: string[];
   ia?: string[];
+  // Open-access papers can live on any publisher's site: allow any https host (the file header is still checked).
+  anyHost?: boolean;
   getUrl: () => Promise<{ url: string; size: number | null }>;
 };
 type LibBook = { id: string; key: string; title: string; author: string; file: string; source: string; added: number };
@@ -1315,9 +1317,12 @@ const SOURCES: Array<{ key: SourceKey; label: string; on: boolean }> = [
   { key: 'oapen', label: 'OAPEN', on: true },
   { key: 'gutenberg', label: 'Project Gutenberg (EPUB)', on: true },
   { key: 'doab', label: 'DOAB', on: true },
+  { key: 'google', label: 'Google Books (free)', on: true },
+  { key: 'wikisource', label: 'Wikisource (EPUB)', on: true },
   { key: 'libgen', label: 'LibGen', on: true },            // === LIBGEN ===
   { key: 'zlibrary', label: 'Z-Library', on: false },      // === ZLIB ===
   { key: 'arxiv', label: 'arXiv (papers)', on: false },
+  { key: 's2', label: 'Semantic Scholar (papers)', on: false },
   { key: 'nasa', label: 'NASA reports', on: false },
 ];
 
@@ -1325,6 +1330,7 @@ const SOURCES: Array<{ key: SourceKey; label: string; on: boolean }> = [
 const ALLOWED_HOSTS = [
   'archive.org', 'wikimedia.org', 'oapen.org', 'doabooks.org', 'arxiv.org',
   'openlibrary.org', 'gutenberg.org', 'nasa.gov',
+  'google.com', 'googleusercontent.com', 'googleapis.com', 'wikisource.org', 'wmcloud.org',
   'libgen.is', 'libgen.li', 'libgen.rs', 'library.lol',
   '1lib.fr', 'z-lib.io', 'z-library.ec', 'z-library.sk',
 ];
@@ -1366,8 +1372,10 @@ function formatSize(bytes: number): string {
 
 function cleanQuery(q: string): string[] {
   return q
-    .replace(/[+\-&|!(){}\[\]^"~*?:\\\/<>=@#$%;,.]+/g, ' ')
+    .replace(/[+&|!(){}\[\]^"~*?:\\\/<>=@#$%;,.]+/g, ' ')
     .split(/\s+/)
+    // Keep hyphenated words like "self-help" whole; drop stray leading/trailing hyphens.
+    .map((w) => w.replace(/^-+|-+$/g, '').replace(/-{2,}/g, '-'))
     .filter(Boolean)
     .slice(0, 8);
 }
@@ -1796,18 +1804,25 @@ async function searchSource(src: SourceKey, q: string): Promise<SearchResult[]> 
   if (words.length === 0) return [];
   const text = words.join(' ');
   if (src === 'ia') {
-    const lucene =
-      '(' + words.join(' AND ') + ') AND mediatype:texts AND format:("Text PDF") AND -access-restricted-item:true';
-    const url =
+    // Each word must be in the title or author; results come back in relevance order.
+    // If that finds nothing, fall back to matching the words anywhere in the record.
+    const term = (w: string) => (w.includes('-') ? '"' + w.toLowerCase() + '"' : w.toLowerCase());
+    const filters =
+      ' AND mediatype:texts AND format:("Text PDF" OR "Additional Text PDF") AND -access-restricted-item:true';
+    const iaUrl = (lucene: string) =>
       'https://archive.org/advancedsearch.php?q=' + encodeURIComponent(lucene) +
       ['identifier', 'title', 'creator', 'year', 'description', 'language'].map((f) => '&fl[]=' + f).join('') +
-      '&sort[]=' + encodeURIComponent('downloads desc') + '&rows=15&page=1&output=json';
-    return parseIa(await getJson(url));
+      '&rows=25&page=1&output=json';
+    const fielded = words.map((w) => '(title:' + term(w) + ' OR creator:' + term(w) + ')').join(' AND ');
+    const strict = parseIa(await getJson(iaUrl('(' + fielded + ')' + filters)));
+    if (strict.length > 0) return strict;
+    return parseIa(await getJson(iaUrl('(' + words.map(term).join(' AND ') + ')' + filters)));
   }
   if (src === 'ol') {
     const url =
       'https://openlibrary.org/search.json?q=' + encodeURIComponent(text) +
-      '&has_fulltext=true&limit=20&fields=key,title,author_name,first_publish_year,cover_i,ia,public_scan_b,number_of_pages_median,language,subject';
+      // ebook_access=public asks for free-to-read books only, instead of dropping borrow-only ones afterwards.
+      '&has_fulltext=true&ebook_access=public&limit=40&fields=key,title,author_name,first_publish_year,cover_i,ia,public_scan_b,number_of_pages_median,language,subject';
     return parseOl(await getJson(url));
   }
   if (src === 'commons') {
@@ -1831,6 +1846,24 @@ async function searchSource(src: SourceKey, q: string): Promise<SearchResult[]> 
   if (src === 'nasa') {
     return parseNasa(await postJson('https://ntrs.nasa.gov/api/citations/search', { q: text, page: { size: 15, from: 0 } }));
   }
+  if (src === 'google') {
+    const url =
+      'https://www.googleapis.com/books/v1/volumes?q=' + encodeURIComponent(text) +
+      '&filter=free-ebooks&printType=books&maxResults=20';
+    return parseGoogle(await getJson(url));
+  }
+  if (src === 'wikisource') {
+    const url =
+      'https://en.wikisource.org/w/api.php?action=query&list=search&format=json&origin=*&srnamespace=0&srlimit=25&srprop=snippet' +
+      '&srsearch=' + encodeURIComponent(text);
+    return parseWikisource(await getJson(url));
+  }
+  if (src === 's2') {
+    const url =
+      'https://api.semanticscholar.org/graph/v1/paper/search?query=' + encodeURIComponent(text) +
+      '&limit=20&openAccessPdf&fields=' + encodeURIComponent('title,authors,year,abstract,openAccessPdf');
+    return parseS2(await getJson(url));
+  }
   // === LIBGEN+ZLIB ===
   if (src === 'libgen') {
     return searchLibgen(text);
@@ -1844,21 +1877,161 @@ async function searchSource(src: SourceKey, q: string): Promise<SearchResult[]> 
   return parseArxiv(await getText(url));
 }
 
-function mergeResults(lists: SearchResult[][]): SearchResult[] {
+function parseGoogle(json: any): SearchResult[] {
+  const items: any[] = (json && json.items) || [];
+  const out: SearchResult[] = [];
+  for (const it of items) {
+    const v = it && it.volumeInfo;
+    const a = it && it.accessInfo;
+    if (!v || !v.title || !a) continue;
+    const epub = a.epub && a.epub.isAvailable && a.epub.downloadLink ? toHttps(String(a.epub.downloadLink)) : null;
+    const pdf = a.pdf && a.pdf.isAvailable && a.pdf.downloadLink ? toHttps(String(a.pdf.downloadLink)) : null;
+    const url = epub || pdf;
+    if (!url) continue;
+    const format: 'epub' | 'pdf' = epub ? 'epub' : 'pdf';
+    const img = v.imageLinks && (v.imageLinks.thumbnail || v.imageLinks.smallThumbnail);
+    const detail: string[] = ['Google Books ID: ' + it.id, 'Format: ' + format.toUpperCase()];
+    if (a.publicDomain) detail.push('Public domain');
+    if (v.language) detail.push('Language: ' + v.language);
+    if (v.publisher) detail.push('Publisher: ' + stripHtml(v.publisher));
+    out.push({
+      key: 'google:' + String(it.id),
+      source: 'google',
+      format,
+      title: stripHtml(v.title) + (v.subtitle ? ': ' + stripHtml(v.subtitle) : ''),
+      author: stripHtml(joinOf(v.authors)),
+      year: String(v.publishedDate || '').slice(0, 4),
+      description: stripHtml(v.description || '').slice(0, 1200),
+      cover: img ? toHttps(String(img)) : null,
+      pages: typeof v.pageCount === 'number' && v.pageCount > 0 ? v.pageCount : null,
+      size: null,
+      detail,
+      getUrl: async () => ({ url, size: null }),
+    });
+  }
+  return out;
+}
+
+function parseWikisource(json: any): SearchResult[] {
+  const hits: any[] = (json && json.query && json.query.search) || [];
+  return hits
+    // Subpages ("Book/Chapter 3") are parts of a work; the export of the main page already includes them.
+    .filter((h) => h && h.title && !String(h.title).includes('/'))
+    .map((h) => {
+      const title = String(h.title);
+      return {
+        key: 'wikisource:' + String(h.pageid || title),
+        source: 'wikisource' as SourceKey,
+        format: 'epub' as const,
+        title,
+        author: '',
+        year: '',
+        description: stripHtml(h.snippet || ''),
+        cover: null,
+        pages: null,
+        size: null,
+        detail: ['English Wikisource page: ' + title, 'Converted to EPUB by Wikisource Export'],
+        getUrl: async () => ({
+          url: 'https://ws-export.wmcloud.org/?format=epub&lang=en&page=' + encodeURIComponent(title),
+          size: null,
+        }),
+      };
+    });
+}
+
+function parseS2(json: any): SearchResult[] {
+  const rows: any[] = (json && json.data) || [];
+  const out: SearchResult[] = [];
+  for (const p of rows) {
+    const url = p && p.openAccessPdf && p.openAccessPdf.url ? toHttps(String(p.openAccessPdf.url)) : '';
+    if (!p || !p.title || !/^https:\/\//i.test(url)) continue;
+    const names: string[] = (p.authors || []).map((x: any) => String((x && x.name) || '')).filter(Boolean);
+    out.push({
+      key: 's2:' + String(p.paperId),
+      source: 's2',
+      title: stripHtml(p.title),
+      author: names.slice(0, 5).join(', ') + (names.length > 5 ? ' and others' : ''),
+      year: p.year ? String(p.year) : '',
+      description: stripHtml(p.abstract || '').slice(0, 1200),
+      cover: null,
+      pages: null,
+      size: null,
+      detail: ['Open-access copy: ' + url.replace(/^https:\/\/([^\/]+).*$/, '$1'), 'Research paper, not a book'],
+      anyHost: true,
+      getUrl: async () => ({ url, size: null }),
+    });
+  }
+  return out;
+}
+
+function searchNorm(s: string): string {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+// How well a result matches the search: title words count most, then author, then description.
+function scoreResult(r: SearchResult, q: string): number {
+  const words = searchNorm(q).split(' ').filter(Boolean);
+  if (words.length === 0) return 0;
+  const titleN = searchNorm(r.title);
+  const title = ' ' + titleN + ' ';
+  const author = ' ' + searchNorm(r.author) + ' ';
+  const desc = ' ' + searchNorm(r.description) + ' ';
+  let score = 0;
+  let hits = 0;
+  for (const w of words) {
+    if (title.includes(' ' + w + ' ')) {
+      score += 10;
+      hits++;
+    } else if (author.includes(' ' + w + ' ')) {
+      score += 8;
+      hits++;
+    } else if (title.includes(' ' + w) || author.includes(' ' + w)) {
+      score += 4;
+      hits++;
+    } else if (desc.includes(' ' + w)) {
+      score += 1;
+    }
+  }
+  score += (hits / words.length) * 20;
+  const phrase = words.join(' ');
+  if (title.includes(' ' + phrase + ' ')) score += 15;
+  if (titleN === phrase) score += 10;
+  if (r.source === 'arxiv' || r.source === 's2' || r.source === 'nasa') score -= 5;
+  return score;
+}
+
+function mergeResults(lists: SearchResult[][], q: string): SearchResult[] {
+  // Open Library results are Internet Archive scans with better metadata: drop the duplicate IA entries.
   const olIds = new Set<string>();
   lists.forEach((l) => l.forEach((r) => r.source === 'ol' && (r.ia || []).forEach((x) => olIds.add(x))));
-  const cleaned = lists.map((l) => l.filter((r) => !(r.source === 'ia' && r.ia && olIds.has(r.ia[0]))));
+  const scored: Array<{ r: SearchResult; score: number; order: number }> = [];
+  lists.forEach((l, li) =>
+    l.forEach((r, i) => {
+      if (r.source === 'ia' && r.ia && olIds.has(r.ia[0])) return;
+      // Each site's own ranking counts a little, so its best match stays near its top.
+      scored.push({ r, score: scoreResult(r, q) - i * 0.5, order: li * 1000 + i });
+    })
+  );
+  scored.sort((a, b) => b.score - a.score || a.order - b.order);
   const out: SearchResult[] = [];
-  const seen = new Set<string>();
-  const most = Math.max(0, ...cleaned.map((l) => l.length));
-  for (let i = 0; i < most; i++) {
-    for (const l of cleaned) {
-      const r = l[i];
-      if (r && !seen.has(r.key)) {
-        seen.add(r.key);
-        out.push(r);
-      }
+  const seenKeys = new Set<string>();
+  const seenBooks = new Set<string>();
+  for (const { r } of scored) {
+    if (seenKeys.has(r.key)) continue;
+    seenKeys.add(r.key);
+    // The same book in the same format from two sites: keep only the better-matching copy.
+    const authorLast = searchNorm(r.author.split(',')[0]).split(' ').pop() || '';
+    if (authorLast) {
+      const book = searchNorm(r.title).slice(0, 80) + '|' + authorLast + '|' + (r.format || 'pdf');
+      if (seenBooks.has(book)) continue;
+      seenBooks.add(book);
     }
+    out.push(r);
   }
   return out;
 }
@@ -2210,7 +2383,7 @@ export default function ReaderScreen() {
   const [library, setLibrary] = useState<LibBook[]>([]);
   const [query, setQuery] = useState('');
   const [enabled, setEnabled] = useState<Record<SourceKey, boolean>>({
-    ia: true, ol: true, gutenberg: true, commons: true, oapen: true, doab: true,
+    ia: true, ol: true, gutenberg: true, commons: true, oapen: true, doab: true, google: true, wikisource: true, s2: false,
     libgen: true, zlibrary: false, arxiv: false, nasa: false, // === LIBGEN+ZLIB ===
   });
   // === ZLIB UI === memory-only Z-Library credentials
@@ -2221,6 +2394,8 @@ export default function ReaderScreen() {
   const [searching, setSearching] = useState(false);
   const [searched, setSearched] = useState(false);
   const [searchNotes, setSearchNotes] = useState<string[]>([]);
+  const [searchProgress, setSearchProgress] = useState({ done: 0, total: 0 });
+  const searchIdRef = useRef(0);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [dl, setDl] = useState<Record<string, { pct: number; error?: string }>>({});
   const libRef = useRef<LibBook[]>([]);
@@ -2466,25 +2641,36 @@ export default function ReaderScreen() {
     setSearchNotes([]);
     setExpanded(null);
     setDl({});
-    const settled = await Promise.allSettled(active.map((src) => searchSource(src.key, q)));
-    const lists: SearchResult[][] = [];
-    const notes: string[] = [];
-    settled.forEach((r, i) => {
-      if (r.status === 'fulfilled') {
-        lists.push(r.value);
-        if (r.value.length === 0) notes.push(active[i].label + ': no results');
-      } else {
-        notes.push(active[i].label + ": couldn't be reached");
-      }
-    });
-    const merged = mergeResults(lists);
+    // Show each site's results as soon as they arrive instead of waiting for the slowest one.
+    const id = ++searchIdRef.current;
+    const lists: SearchResult[][] = active.map(() => []);
+    const notes: Array<string | null> = active.map(() => null);
+    const counts: string[] = active.map((s) => s.label + '=...');
+    let done = 0;
+    setSearchProgress({ done: 0, total: active.length });
+    await Promise.all(
+      active.map(async (src, i) => {
+        try {
+          lists[i] = await searchSource(src.key, q);
+          if (lists[i].length === 0) notes[i] = src.label + ': no results';
+          counts[i] = src.label + '=' + lists[i].length;
+        } catch (e) {
+          notes[i] = src.label + ": couldn't be reached";
+          counts[i] = src.label + '=ERR ' + (e instanceof Error ? e.message : String(e));
+        }
+        done++;
+        if (searchIdRef.current !== id) return;
+        setResults(mergeResults(lists, q));
+        setSearchProgress({ done, total: active.length });
+      })
+    );
+    if (searchIdRef.current !== id) return;
+    const merged = mergeResults(lists, q);
     console.log('[search] q=', JSON.stringify(q));
-    console.log('[search] active=', active.map((s) => s.label));
-    console.log('[search] per-source=', settled.map((r, i) => active[i].label + '=' + (r.status === 'fulfilled' ? (r as PromiseFulfilledResult<SearchResult[]>).value.length : 'ERR')));
-    console.log('[search] notes=', notes);
+    console.log('[search] per-source=', counts);
     console.log('[search] merged=', merged.length);
     setResults(merged);
-    setSearchNotes(notes);
+    setSearchNotes(notes.filter((n): n is string => !!n));
     setSearching(false);
   }
 
@@ -2544,7 +2730,7 @@ export default function ReaderScreen() {
     let dest = '';
     try {
       const { url, size } = await r.getUrl();
-      if (!allowedUrl(url)) throw new Error('Unexpected download address.');
+      if (!(r.anyHost ? /^https:\/\/[^\s]+$/i.test(url) : allowedUrl(url))) throw new Error('Unexpected download address.');
       await FileSystem.makeDirectoryAsync(libDir, { intermediates: true });
       const id = String(Date.now());
       dest = libDir + id + ext;
@@ -3134,8 +3320,11 @@ export default function ReaderScreen() {
           )}
           {searching && (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 14 }}>
-              <ActivityIndicator size="large" color={theme.text} />
-              <Text style={[styles.hint, { color: theme.muted }]}>Searching...</Text>
+              <ActivityIndicator color={theme.text} />
+              <Text style={[styles.hint, { color: theme.muted }]}>
+                {'Searching... ' + searchProgress.done + ' of ' + searchProgress.total + ' sites done' +
+                  (results.length ? ' · ' + results.length + ' found so far' : '')}
+              </Text>
             </View>
           )}
           {!searching && searched && (
@@ -3153,7 +3342,7 @@ export default function ReaderScreen() {
               Nothing found. Try fewer words, or the author's last name.
             </Text>
             )}
-          {!searching && results.length > 0 && (
+          {results.length > 0 && (
             <View style={{ flex: 1, minHeight: 200 }}>
               <FlatList
                 style={{ flex: 1 }}

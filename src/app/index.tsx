@@ -1813,27 +1813,31 @@ async function searchZlibrary(q: string): Promise<SearchResult[]> {
 }
 
                    // === ANNAS ===
-          async function searchAnnas(q: string): Promise<SearchResult[]> {
-            const words = cleanQuery(q);
-            if (!words.length) return [];
-            const text = words.join(' ');
-            const base = 'https://annas-archive.org';
-            const searchUrl = `${base}/search?q=${encodeURIComponent(text)}`;
+async function searchAnnas(
+  q: string,
+  setScraperUrl: (url: string | null) => void,
+  annasResolverRef: React.MutableRefObject<((results: SearchResult[]) => void) | null>
+): Promise<SearchResult[]> {
+  const words = cleanQuery(q);
+  if (!words.length) return [];
+  const text = words.join(' ');
+  const base = 'https://annas-archive.org';
+  const searchUrl = `${base}/search?q=${encodeURIComponent(text)}`;
 
-            return new Promise((resolve) => {
-              annasResolverRef.current = resolve;
-              setScraperUrl(searchUrl);
+  return new Promise((resolve) => {
+    annasResolverRef.current = resolve;
+    setScraperUrl(searchUrl);
 
-              // Timeout after 15 seconds if Cloudflare blocks us
-              setTimeout(() => {
-                if (annasResolverRef.current === resolve) {
-                  annasResolverRef.current = null;
-                  setScraperUrl(null);
-                  resolve([]);
-                }
-              }, 15000);
-            });
-          }
+    // Timeout after 15 seconds if Cloudflare blocks us
+    setTimeout(() => {
+      if (annasResolverRef.current === resolve) {
+        annasResolverRef.current = null;
+        setScraperUrl(null); 
+        resolve([]);
+      }
+    }, 15000);
+  });
+}
 
     webViewRef.current?.addEventListener('message', onMessage);
 

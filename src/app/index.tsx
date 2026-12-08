@@ -1812,9 +1812,8 @@ async function searchZlibrary(q: string): Promise<SearchResult[]> {
   return [];
 }
 
-// === ANNAS ===
-// === ANNAS ===
-async function searchAnnas(q: string, webViewRef: React.RefObject<WebView>): Promise<SearchResult[]> {
+          // === ANNAS ===
+async function searchAnnas(q: string): Promise<SearchResult[]> {
   const words = cleanQuery(q);
   if (!words.length) return [];
   const text = words.join(' ');
@@ -1822,18 +1821,19 @@ async function searchAnnas(q: string, webViewRef: React.RefObject<WebView>): Pro
   const searchUrl = `${base}/search?q=${encodeURIComponent(text)}`;
 
   return new Promise((resolve) => {
-    const onMessage = (event: WebViewMessageEvent) => {
-      try {
-        const data = JSON.parse(event.nativeEvent.data);
-        if (data.type === 'annas-results') {
-          webViewRef.current?.removeEventListener('message', onMessage);
-          resolve(data.results);
-        }
-      } catch (e) {
-        // Ignore other messages
-      }
-    };
+    annasResolverRef.current = resolve;
+    setScraperUrl(searchUrl);
 
+    // Timeout after 15 seconds if Cloudflare blocks us
+    setTimeout(() => {
+      if (annasResolverRef.current === resolve) {
+        annasResolverRef.current = null;
+        setScraperUrl(null); 
+        resolve([]);
+      }
+    }, 15000);
+  });
+}
     webViewRef.current?.addEventListener('message', onMessage);
 
     // Inject JavaScript to extract data and send it back
@@ -1928,7 +1928,7 @@ async function searchAnnas(q: string, webViewRef: React.RefObject<WebView>): Pro
   });
 }
 
-async function searchSource(src: SourceKey, q: string, scraperRef: React.RefObject<WebView<{}>>): Promise<SearchResult[]> {
+async function searchSource(src: SourceKey, q: string): Promise<SearchResult[]> {
   const words = cleanQuery(q);
   if (words.length === 0) return [];
   const text = words.join(' ');
@@ -2473,7 +2473,9 @@ export default function ReaderScreen() {
   const insets = useSafeAreaInsets();
   const { width: winW } = useWindowDimensions();
   const webRef = useRef<WebView<{}>>(null);
-  const scraperRef = useRef<WebView<{}>>(null);
+  const scraperRef = useRef<WebView>(null);
+  const annasResolverRef = useRef<((results: SearchResult[]) => void) | null>(null);
+  const [scraperUrl, setScraperUrl] = useState<string | null>(null);
   const listRef = useRef<FlatList<Block>>(null);
   const spreadRef = useRef<FlatList<number>>(null);
   const pagesRef = useRef<RawItem[][]>([]);
@@ -2775,7 +2777,7 @@ export default function ReaderScreen() {
     await Promise.all(
       active.map(async (src, i) => {
         try {
-          lists[i] = await searchSource(src.key, q, scraperRef);
+          lists[i] = await searchSource(src.key, q);
           if (lists[i].length === 0) notes[i] = src.label + ': no results';
           counts[i] = src.label + '=' + lists[i].length;
         } catch (e) {
@@ -3223,13 +3225,103 @@ export default function ReaderScreen() {
     <View style={[styles.screen, { backgroundColor: theme.bg, paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
 
-      {/* HIDDEN WEBVIEW FOR ANNA'S ARCHIVE */}
+            {/* HIDDEN WEBVIEW FOR ANNA'S ARCHIVE */}
       <WebView
         ref={scraperRef}
-        source={{ html: '<html><body></body></html>' }}
+        source={scraperUrl ? { uri: scraperUrl } : { html: '<html><body></body></html>' }}
         style={{ width: 0, height: 0, opacity: 0, position: 'absolute' }}
         javaScriptEnabled={true}
         domStorageEnabled={true}
+        onLoadEnd={() => {
+          if (scraperUrl) {
+            // Wait 3 seconds for Cloudflare to solve its challenge, then inject scraper
+            setTimeout(() => {
+              const script = `
+                (function() {
+                  function sendResults() {
+                    const results = [];
+                    const seen = new Set();
+                    const anchors = document.querySelectorAll('a[href^="/md5/"]');
+                    
+                    anchors.forEach(anchor => {
+                      const href = anchor.getAttribute('href');
+                      const md5Match = href.match(/\\/md5\\/([a-f0-9]{32})/i);
+                      if (!md5Match) return;
+                      
+                      const md5 = md5Match[1].toLowerCase();
+                      if (seen.has(md5)) return;
+                      
+                      const linkText = anchor.textContent.trim();
+                      if (!linkText || linkText.toLowerCase() === 'save') return;
+                      
+                      let title = linkText.substring(0, 200);
+                      let author = '';
+                      
+                      const container = anchor.closest('div');
+                      if (container) {
+                        const h3 = container.querySelector('h3');
+                        if (h3) title = h3.textContent.trim();
+                        
+                        const authorDiv = container.querySelector('.text-sm.text-gray-500');
+                        if (authorDiv) author = authorDiv.textContent.trim();
+                      }
+                      
+                      const contextText = (container ? container.textContent : '').trim();
+                      const formatMatch = contextText.match(/\\b(pdf|epub|mobi|azw3)\\b/i);
+                      const format = formatMatch ? formatMatch[1].toLowerCase() : 'pdf';
+                      
+                      const sizeMatch = contextText.match(/(\\d+(?:\\.\\d+)?)\\s*(MB|KB|GB)/i);
+                      let size = null;
+                      if (sizeMatch) {
+                        const n = parseFloat(sizeMatch[1]);
+                        const unit = sizeMatch[2].toUpperCase();
+                        if (unit === 'GB') size = n * 1e9;
+                        else if (unit === 'MB') size = n * 1e6;
+                        else if (unit === 'KB') size = n * 1e3;
+                      }
+                      
+                      seen.add(md5);
+                      results.push({
+                        key: 'annas:' + md5,
+                        source: 'annas',
+                        format: format,
+                        title: title,
+                        author: author,
+                        year: '',
+                        description: '',
+                        cover: null,
+                        pages: null,
+                        size: size,
+                        detail: ["Anna's Archive MD5: " + md5],
+                      });
+                    });
+                    
+                    window.ReactNativeWebView.postMessage(JSON.stringify({
+                      type: 'annas-results',
+                      results: results
+                    }));
+                  }
+                  
+                  if (document.readyState === 'complete') {
+                    setTimeout(sendResults, 1000);
+                  } else {
+                    window.addEventListener('load', () => setTimeout(sendResults, 1000));
+                  }
+                })();
+              `;
+              scraperRef.current?.injectJavaScript(script);
+            }, 3000);
+          }
+        }}
+        onMessage={(event) => {
+          try {
+            const data = JSON.parse(event.nativeEvent.data);
+            if (data.type === 'annas-results' && annasResolverRef.current) {
+              annasResolverRef.current(data.results);
+              annasResolverRef.current = null;
+            }
+          } catch (e) {}
+        }}
       />
 
       {showTopRow && (

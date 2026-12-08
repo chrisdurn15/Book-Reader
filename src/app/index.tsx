@@ -1931,7 +1931,6 @@ async function searchAnnas(
       resolve([]);
     }, 15000);
   });
-}
 
 async function searchSource(src: SourceKey, q: string): Promise<SearchResult[]> {
   const words = cleanQuery(q);

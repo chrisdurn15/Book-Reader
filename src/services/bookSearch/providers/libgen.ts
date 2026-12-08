@@ -51,44 +51,123 @@ function stripTags(s: string): string {
   return decodeHtml(s.replace(/<[^>]*>/g, '')).trim();
 }
 
+function resolveUrl(href: string, baseUrl: string): string {
+  if (/^https?:\/\//i.test(href)) return href;
+  if (href.startsWith('//')) return `https:${href}`;
+  if (href.startsWith('/')) return `${baseUrl}${href}`;
+  return `${baseUrl}/${href}`;
+}
+
+const MIRROR_LABEL_RE =
+  /^(libgen(\.[a-z]+)?|library\.lol|libgen\.gs|libgen\.pm|libgen\.is|libgen\.rs|libgen\.li|libgen\.lc|cdn|torrent|torrents|magzdb|nexus|1lib|z-lib|zlibrary)$/i;
+const DOWNLOAD_HREF_RE = /\/(get\.php|ads\.php|torrents?\.php|\/main\/)/i;
+
 function parseLibGenHtml(html: string, baseUrl: string): BookResult[] {
-  const results: BookResult[] = [];
-  const rowRegex = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
-  let rowMatch: RegExpExecArray | null;
+  const anchorRe = /<a\s+([^>]*)>([\s\S]*?)<\/a>/gi;
+  const md5Re = /[?&]md5=([a-f0-9]{32})/i;
 
-  while ((rowMatch = rowRegex.exec(html))) {
-    const rowHtml = rowMatch[1];
-    const md5Match = rowHtml.match(/md5=([a-f0-9]{32})/i);
+  // Pass 1: for each md5, keep the anchor whose text is longest and is not a mirror label.
+  const byMd5 = new Map<string, { title: string; href: string }>();
+  let m: RegExpExecArray | null;
+  while ((m = anchorRe.exec(html))) {
+    const attrs = m[1];
+    const inner = m[2];
+    const hrefMatch = attrs.match(/href\s*=\s*"([^"]*)"/i);
+    if (!hrefMatch) continue;
+    const href = hrefMatch[1];
+    const md5Match = href.match(md5Re);
     if (!md5Match) continue;
-    const md5 = md5Match[1];
+    if (DOWNLOAD_HREF_RE.test(href)) continue;
 
-    const cells: string[] = [];
-    const cellRegex = /<td[^>]*>([\s\S]*?)<\/td>/gi;
-    let cellMatch: RegExpExecArray | null;
-    while ((cellMatch = cellRegex.exec(rowHtml))) cells.push(cellMatch[1]);
-    if (cells.length < 5) continue;
+    const text = stripTags(inner);
+    if (!text || text.length < 2) continue;
+    if (MIRROR_LABEL_RE.test(text)) continue;
 
-    const titleCell = cells.find((c) => /<a[^>]+href="[^"]*md5=/.test(c));
-    if (!titleCell) continue;
+    const md5 = md5Match[1].toLowerCase();
+    const existing = byMd5.get(md5);
+    if (!existing || text.length > existing.title.length) {
+      byMd5.set(md5, { title: text, href });
+    }
+  }
 
-    const titleMatch = titleCell.match(/<a[^>]*>([\s\S]*?)<\/a>/i);
-    const title = titleMatch ? stripTags(titleMatch[1]) : '';
+  // Pass 2: for each md5, locate its <tr> to pull author/year/lang/size/extension.
+  const results: BookResult[] = [];
+  for (const [md5, { title, href }] of byMd5) {
+    let author = '';
+    let year: string | undefined;
+    let language: string | undefined;
+    let size: string | undefined;
+    let extension: string | undefined;
 
-    const authorMatch = titleCell.match(/<br[^>]*\/?>([\s\S]*?)(?:<|$)/i);
-    const author = authorMatch ? stripTags(authorMatch[1]) : '';
+    // Find the first <tr> that contains this md5.
+    let searchFrom = 0;
+    let rowHtml = '';
+    while (true) {
+      const trStart = html.indexOf('<tr', searchFrom);
+      if (trStart === -1) break;
+      const trEnd = html.indexOf('</tr>', trStart);
+      if (trEnd === -1) break;
+      const candidate = html.slice(trStart, trEnd + 5);
+      if (candidate.toLowerCase().includes(`md5=${md5}`)) {
+        rowHtml = candidate;
+        break;
+      }
+      searchFrom = trEnd + 5;
+    }
+
+    if (rowHtml) {
+      const cells: string[] = [];
+      const cellRe = /<td[^>]*>([\s\S]*?)<\/td>/gi;
+      let cm: RegExpExecArray | null;
+      while ((cm = cellRe.exec(rowHtml))) cells.push(cm[1]);
+
+      // Author lives after <br> inside the title cell.
+      for (const c of cells) {
+        if (c.toLowerCase().includes(`md5=${md5}`)) {
+          const br = c.match(/<br[^>]*\/?>([\s\S]*?)(?:<br|<\/td>|$)/i);
+          if (br) author = stripTags(br[1]).replace(/^by\s+/i, '').trim();
+          break;
+        }
+      }
+
+      // Year / language / size / extension sniffed from any cell.
+      for (const c of cells) {
+        const t = stripTags(c);
+        if (!year && /^(19|20)\d{2}$/.test(t)) year = t;
+        if (
+          !extension &&
+          /^(pdf|epub|mobi|azw3|djvu|fb2|txt|cbr|cbz|rtf|doc|docx)$/i.test(t)
+        ) {
+          extension = t.toLowerCase();
+        }
+        if (!size && /^\d+(\.\d+)?\s*(B|KB|MB|GB)$/i.test(t)) size = t;
+        if (
+          !language &&
+          /^(english|german|french|spanish|italian|russian|chinese|japanese|portuguese|dutch|polish|arabic|turkish)$/i.test(
+            t,
+          )
+        ) {
+          language = t;
+        }
+      }
+    }
+
+    const detailUrl =
+      resolveUrl(href, baseUrl) || `${baseUrl}/book/index.php?md5=${md5}`;
 
     results.push({
       id: `libgen:${md5}`,
       title,
       author,
-      year: cells[3] ? stripTags(cells[3]) : undefined,
-      language: cells[4] ? stripTags(cells[4]) : undefined,
-      size: cells[6] ? stripTags(cells[6]) : undefined,
-      extension: cells[7] ? stripTags(cells[7]) : undefined,
-      detailUrl: `${baseUrl}/book/index.php?md5=${md5}`,
+      year,
+      language,
+      size,
+      extension,
+      detailUrl,
       source: 'libgen',
     });
   }
+
   return results;
 }
 

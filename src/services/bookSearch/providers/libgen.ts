@@ -1,7 +1,22 @@
 import { BookResult, SearchOptions } from '../types';
 
-// Multiple mirrors; we fall through on failures.
 const MIRRORS = ['https://libgen.li', 'https://libgen.is', 'https://libgen.rs'];
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+  '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
+const FAILURE_COOLDOWN_MS = 60_000;
+const mirrorHealth = new Map<string, number>(); // mirror -> "don't retry until"
+
+function isHealthy(m: string) {
+  return Date.now() >= (mirrorHealth.get(m) ?? 0);
+}
+function markDown(m: string) {
+  mirrorHealth.set(m, Date.now() + FAILURE_COOLDOWN_MS);
+}
+function markUp(m: string) {
+  mirrorHealth.delete(m);
+}
 
 async function fetchWithTimeout(
   url: string,
@@ -77,6 +92,30 @@ function parseLibGenHtml(html: string, baseUrl: string): BookResult[] {
   return results;
 }
 
+async function fetchOneMirror(
+  mirror: string,
+  encodedQuery: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<BookResult[]> {
+  const url = `${mirror}/index.php?req=${encodedQuery}&res=25&view=simple`;
+  const response = await fetchWithTimeout(
+    url,
+    {
+      method: 'GET',
+      headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+    },
+    timeoutMs,
+    signal,
+  );
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const html = await response.text();
+  if (html.length < 2000) {
+    throw new Error(`Blocked? response only ${html.length} bytes`);
+  }
+  return parseLibGenHtml(html, mirror);
+}
+
 export async function searchLibGen(
   query: string,
   options: SearchOptions = {},
@@ -84,41 +123,36 @@ export async function searchLibGen(
   const { limit = 20, timeoutMs = 10000, signal } = options;
   const trimmed = query.trim();
   if (!trimmed) return [];
-
   const encoded = encodeURIComponent(trimmed);
-  let lastError: unknown = null;
 
-  for (const mirror of MIRRORS) {
-    try {
-      const url = `${mirror}/index.php?req=${encoded}&res=25&view=simple`;
-      const response = await fetchWithTimeout(
-        url,
-        {
-          method: 'GET',
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-               '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            Accept: 'text/html',
-          },
-        },
-        timeoutMs,
-        signal,
-      );
+  // Skip mirrors that failed within the last minute, but never skip all of them.
+  let candidates = MIRRORS.filter(isHealthy);
+  if (candidates.length === 0) candidates = [...MIRRORS];
 
-      if (!response.ok) {
-        lastError = new Error(`HTTP ${response.status} from ${mirror}`);
-        continue;
+  const outcomes = await Promise.all(
+    candidates.map(async (mirror) => {
+      try {
+        const results = await fetchOneMirror(mirror, encoded, timeoutMs, signal);
+        markUp(mirror);
+        return { mirror, results };
+      } catch (err) {
+        console.warn(`[LibGen] ${mirror} failed:`, (err as Error).message);
+        markDown(mirror);
+        return { mirror, results: [] as BookResult[] };
       }
+    }),
+  );
 
-      const html = await response.text();
-      const parsed = parseLibGenHtml(html, mirror).slice(0, limit);
-      if (parsed.length > 0) return parsed;
-    } catch (err) {
-      lastError = err;
+  // Merge + dedupe by id (which is `libgen:<md5>`).
+  const merged: BookResult[] = [];
+  const seen = new Set<string>();
+  for (const { results } of outcomes) {
+    for (const book of results) {
+      if (seen.has(book.id)) continue;
+      seen.add(book.id);
+      merged.push(book);
+      if (merged.length >= limit) return merged;
     }
   }
-
-  if (lastError) console.warn('LibGen search failed:', lastError);
-  return [];
+  return merged;
 }

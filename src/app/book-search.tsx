@@ -11,23 +11,64 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useBookSearch } from '@/hooks/useBookSearch';
-import { BookResult } from '@/services/bookSearch/types';
+import { BookResult, BookSource } from '@/services/bookSearch/types';
+
+const ALL_SOURCES: { id: BookSource; label: string }[] = [
+  { id: 'annas', label: "Anna's" },
+  { id: 'libgen', label: 'LibGen' },
+  { id: 'zlibrary', label: 'Z-Library' },
+];
 
 export default function BookSearchScreen() {
   const [query, setQuery] = useState('');
-  const { results, loading, error, warnings, refresh } = useBookSearch(query);
+  const [enabledSources, setEnabledSources] = useState<BookSource[]>([
+    'annas',
+    'libgen',
+    'zlibrary',
+  ]);
+
+  const { results, loading, error, warnings, refresh } = useBookSearch(query, {
+    sources: enabledSources,
+  });
+
+  const toggleSource = (id: BookSource) => {
+    setEnabledSources((prev) =>
+      prev.includes(id) ? prev.filter((s) => s !== id) : [...prev, id],
+    );
+  };
 
   return (
     <SafeAreaView style={styles.container}>
       <TextInput
         style={styles.input}
-        placeholder="Search LibGen & Z-Library…"
+        placeholder="Search books..."
         value={query}
         onChangeText={setQuery}
         autoCorrect={false}
         autoCapitalize="none"
         returnKeyType="search"
       />
+      <View style={styles.toggles}>
+        {ALL_SOURCES.map(({ id, label }) => {
+          const active = enabledSources.includes(id);
+          return (
+            <TouchableOpacity
+              key={id}
+              onPress={() => toggleSource(id)}
+              style={[styles.toggle, active && styles.toggleActive]}
+            >
+              <Text
+                style={[
+                  styles.toggleText,
+                  active && styles.toggleTextActive,
+                ]}
+              >
+                {label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
       {loading && <ActivityIndicator style={styles.loader} />}
       {error && <Text style={styles.error}>{error}</Text>}
       {warnings.map((w, i) => (
@@ -39,7 +80,9 @@ export default function BookSearchScreen() {
         data={results}
         keyExtractor={(item, idx) => `${item.id}-${idx}`}
         renderItem={({ item }) => <BookRow book={item} />}
-        ListEmptyComponent={!loading ? <Text style={styles.empty}>No results</Text> : undefined}
+        ListEmptyComponent={
+          !loading ? <Text style={styles.empty}>No results</Text> : undefined
+        }
         onRefresh={refresh}
         refreshing={loading}
       />
@@ -79,6 +122,26 @@ const styles = StyleSheet.create({
     padding: 10,
     marginBottom: 8,
   },
+  toggles: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 8,
+    flexWrap: 'wrap',
+  },
+  toggle: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#ccc',
+    backgroundColor: '#f5f5f5',
+  },
+  toggleActive: {
+    backgroundColor: '#007aff',
+    borderColor: '#007aff',
+  },
+  toggleText: { fontSize: 13, color: '#333' },
+  toggleTextActive: { color: '#fff', fontWeight: '600' },
   loader: { marginVertical: 12 },
   error: { color: 'crimson', marginBottom: 8 },
   warning: { color: '#a86a00', fontSize: 12, marginBottom: 4 },

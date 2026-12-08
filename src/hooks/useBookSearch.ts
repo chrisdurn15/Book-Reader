@@ -13,7 +13,7 @@ export function useBookSearch(
   options: UseBookSearchOptions = {},
 ) {
   const {
-    sources = ['libgen', 'zlibrary'] as BookSource[],
+    sources = ['annas', 'libgen', 'zlibrary'] as BookSource[],
     debounceMs = 500,
     limit = 20,
   } = options;

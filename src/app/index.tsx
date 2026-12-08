@@ -1814,125 +1814,118 @@ async function searchZlibrary(q: string): Promise<SearchResult[]> {
 
 // === ANNAS ===
 // === ANNAS ===
-async function searchAnnas(q: string): Promise<SearchResult[]> {
+async function searchAnnas(q: string, webViewRef: React.RefObject<WebView>): Promise<SearchResult[]> {
   const words = cleanQuery(q);
   if (!words.length) return [];
   const text = words.join(' ');
-  
-  // Added more mirrors and removed display=table just in case it's breaking
-  const bases = [
-    'https://annas-archive.org', 
-    'https://annas-archive.se',
-    'https://annas-archive.li',
-    'https://annas-archive.gl'
-  ];
-  
-  for (const base of bases) {
-    try {
-      const url = base + '/search?q=' + encodeURIComponent(text);
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 15000);
-      
-      let html = '';
-      try {
-        // Added full browser headers to bypass Cloudflare
-        const r = await fetch(url, { 
-          signal: ctrl.signal, 
-          headers: { 
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-            'Accept-Language': 'en-US,en;q=0.5'
-          } 
-        });
-        
-        console.log(`[Anna] ${base} status: ${r.status}`);
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        
-        html = await r.text();
-        console.log(`[Anna] ${base} html length: ${html.length}`);
-      } finally {
-        clearTimeout(timer);
-      }
-      
-      // Cloudflare challenge pages are usually tiny (< 2000 chars)
-      if (html.length < 2000) {
-        console.warn(`[Anna] ${base} blocked (short response)`);
-        continue;
-      }
-      
-      const results: SearchResult[] = [];
-      const seen = new Set<string>();
-      const anchorRe = /<a\s+([^>]*)>([\s\S]*?)<\/a>/gi;
-      let match: RegExpExecArray | null;
-      
-      while ((match = anchorRe.exec(html))) {
-        const attrs = match[1];
-        const inner = match[2];
-        const hrefMatch = attrs.match(/href\s*=\s*"([^"]*)"/i);
-        if (!hrefMatch) continue;
-        const href = hrefMatch[1];
-        const md5Match = href.match(/\/md5\/([a-f0-9]{32})/i);
-        if (!md5Match) continue;
-        const md5 = md5Match[1].toLowerCase();
-        if (seen.has(md5)) continue;
-        
-        const linkText = stripHtml(inner);
-        if (!linkText || /^save$/i.test(linkText)) continue;
-        
-        const start = Math.max(0, match.index - 1200);
-        const end = Math.min(html.length, match.index + 1200);
-        const context = stripHtml(html.slice(start, end));
-        
-        const title = linkText.slice(0, 200);
-        let author = '';
-        const lines = context.split(/\n+/).map(l => l.trim()).filter(Boolean);
-        const titleIdx = lines.findIndex(l => l.includes(title.slice(0, 30)));
-        if (titleIdx !== -1) {
-          for (let i = titleIdx + 1; i < Math.min(lines.length, titleIdx + 6); i++) {
-            const l = lines[i];
-            if (l.length >= 2 && l.length < 100 && !/^\d+[.,]?\d*$/.test(l) && !/^(english|save|download|book|fiction|nonfiction)/i.test(l)) {
-              author = l;
-              break;
-            }
-          }
-        }
-        
-        const extMatch = context.match(/\b(pdf|epub|mobi|azw3|djvu)\b/i);
-        const format = (extMatch ? extMatch[1].toLowerCase() : 'pdf') as 'pdf' | 'epub';
-        const sizeMatch = context.match(/(\d+(?:\.\d+)?)\s*(MB|KB|GB)\b/i);
-        let size: number | null = null;
-        if (sizeMatch) {
-          const n = parseFloat(sizeMatch[1]);
-          const u = sizeMatch[2].toUpperCase();
-          size = u === 'GB' ? n * 1e9 : u === 'MB' ? n * 1e6 : n * 1e3;
-        }
+  const base = 'https://annas-archive.org';
+  const searchUrl = `${base}/search?q=${encodeURIComponent(text)}`;
 
-        seen.add(md5);
-        results.push({
-          key: 'annas:' + md5,
-          source: 'annas',
-          format,
-          title,
-          author,
-          year: '',
-          description: '',
-          cover: null,
-          pages: null,
-          size,
-          detail: ["Anna's Archive MD5: " + md5, 'Mirror: ' + base.replace(/^https?:\/\//, '')],
-          getUrl: async () => {
-            return { url: base + '/md5/' + md5, size };
-          }
-        });
+  return new Promise((resolve) => {
+    const onMessage = (event: WebViewMessageEvent) => {
+      try {
+        const data = JSON.parse(event.nativeEvent.data);
+        if (data.type === 'annas-results') {
+          webViewRef.current?.removeEventListener('message', onMessage);
+          resolve(data.results);
+        }
+      } catch (e) {
+        // Ignore other messages
       }
-      
-      console.log(`[Anna] ${base} parsed ${results.length} results`);
-      if (results.length > 0) return results;
-    } catch (e: any) {
-      console.warn(`[Anna] ${base} failed:`, e.message);
-    }
-  }
-  return [];
+    };
+
+    webViewRef.current?.addEventListener('message', onMessage);
+
+    // Inject JavaScript to extract data and send it back
+    const script = `
+      (function() {
+        function sendResults() {
+          const results = [];
+          const seen = new Set();
+          const anchors = document.querySelectorAll('a[href^="/md5/"]');
+          
+          anchors.forEach(anchor => {
+            const href = anchor.getAttribute('href');
+            const md5Match = href.match(/\\/md5\\/([a-f0-9]{32})/i);
+            if (!md5Match) return;
+            
+            const md5 = md5Match[1].toLowerCase();
+            if (seen.has(md5)) return;
+            
+            // Skip "Save" buttons and similar
+            const linkText = anchor.textContent.trim();
+            if (!linkText || linkText.toLowerCase() === 'save') return;
+            
+            // Try to find the title and author
+            let title = linkText.substring(0, 200);
+            let author = '';
+            
+            // Anna's Archive structure: the title is often in an h3 tag
+            const container = anchor.closest('div');
+            if (container) {
+              const h3 = container.querySelector('h3');
+              if (h3) title = h3.textContent.trim();
+              
+              // Try to find author - usually a div with a specific class
+              const authorDiv = container.querySelector('.text-sm.text-gray-500');
+              if (authorDiv) author = authorDiv.textContent.trim();
+            }
+            
+            // Try to find format and size from text
+            const contextText = (container ? container.textContent : '').trim();
+            const formatMatch = contextText.match(/\\b(pdf|epub|mobi|azw3)\\b/i);
+            const format = formatMatch ? formatMatch[1].toLowerCase() : 'pdf';
+            
+            const sizeMatch = contextText.match(/(\\d+(?:\\.\\d+)?)\\s*(MB|KB|GB)/i);
+            let size = null;
+            if (sizeMatch) {
+              const n = parseFloat(sizeMatch[1]);
+              const unit = sizeMatch[2].toUpperCase();
+              if (unit === 'GB') size = n * 1e9;
+              else if (unit === 'MB') size = n * 1e6;
+              else if (unit === 'KB') size = n * 1e3;
+            }
+            
+            seen.add(md5);
+            results.push({
+              key: 'annas:' + md5,
+              source: 'annas',
+              format: format,
+              title: title,
+              author: author,
+              year: '',
+              description: '',
+              cover: null,
+              pages: null,
+              size: size,
+              detail: ["Anna's Archive MD5: " + md5],
+            });
+          });
+          
+          window.ReactNativeWebView.postMessage(JSON.stringify({
+            type: 'annas-results',
+            results: results
+          }));
+        }
+        
+        // Wait for the page to fully load, then send results
+        if (document.readyState === 'complete') {
+          setTimeout(sendResults, 1000); // Small delay to let JS render
+        } else {
+          window.addEventListener('load', () => setTimeout(sendResults, 1000));
+        }
+      })();
+    `;
+
+    webViewRef.current?.injectJavaScript(script);
+    webViewRef.current?.injectJavaScript(`window.location.href = '${searchUrl}'; true;`);
+
+    // Timeout after 15 seconds
+    setTimeout(() => {
+      webViewRef.current?.removeEventListener('message', onMessage);
+      resolve([]);
+    }, 15000);
+  });
 }
 
 async function searchSource(src: SourceKey, q: string): Promise<SearchResult[]> {

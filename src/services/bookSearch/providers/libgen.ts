@@ -1,24 +1,20 @@
 import { BookResult, SearchOptions } from '../types';
 
-const html = await response.text();
-console.log('[LibGen] html length:', html.length); // should be > 10_000 for a real page
-const parsed = parseLibGenHtml(html, mirror).slice(0, limit);
-
 const MIRRORS = ['https://libgen.li', 'https://libgen.is', 'https://libgen.rs'];
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 const FAILURE_COOLDOWN_MS = 60_000;
-const mirrorHealth = new Map<string, number>(); // mirror -> "don't retry until"
+const mirrorHealth = new Map<string, number>();
 
-function isHealthy(m: string) {
+function isHealthy(m: string): boolean {
   return Date.now() >= (mirrorHealth.get(m) ?? 0);
 }
-function markDown(m: string) {
+function markDown(m: string): void {
   mirrorHealth.set(m, Date.now() + FAILURE_COOLDOWN_MS);
 }
-function markUp(m: string) {
+function markUp(m: string): void {
   mirrorHealth.delete(m);
 }
 
@@ -129,7 +125,6 @@ export async function searchLibGen(
   if (!trimmed) return [];
   const encoded = encodeURIComponent(trimmed);
 
-  // Skip mirrors that failed within the last minute, but never skip all of them.
   let candidates = MIRRORS.filter(isHealthy);
   if (candidates.length === 0) candidates = [...MIRRORS];
 
@@ -147,7 +142,6 @@ export async function searchLibGen(
     }),
   );
 
-  // Merge + dedupe by id (which is `libgen:<md5>`).
   const merged: BookResult[] = [];
   const seen = new Set<string>();
   for (const { results } of outcomes) {

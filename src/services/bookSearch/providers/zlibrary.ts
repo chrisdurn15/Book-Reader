@@ -8,7 +8,6 @@ interface ZLibConfig {
 
 let config: ZLibConfig | null = null;
 
-/** Call once at app startup with your personal Z-Library domain + cookie. */
 export function setZLibraryConfig(cfg: ZLibConfig) {
   config = { ...cfg, baseUrl: cfg.baseUrl.replace(/\/$/, '') };
 }

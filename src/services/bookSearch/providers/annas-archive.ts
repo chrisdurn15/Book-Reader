@@ -1,7 +1,5 @@
 import { BookResult, SearchOptions } from '../types';
 
-// Anna's Archive has no official search API; HTML scraping is the only method.
-// Multiple mirrors exist; the .org domain is the most stable.
 const MIRRORS = [
   'https://annas-archive.org',
   'https://annas-archive.gl',
@@ -47,15 +45,6 @@ function decodeHtml(s: string): string {
     .replace(/&nbsp;/g, ' ');
 }
 
-function resolveUrl(href: string, base: string): string {
-  if (/^https?:\/\//i.test(href)) return href;
-  if (href.startsWith('//')) return `https:${href}`;
-  if (href.startsWith('/')) return `${base}${href}`;
-  return `${base}/${href}`;
-}
-
-// The metadata strip looks like: "English [en] · PDF · 5.6MB · 2008 · Book (fiction)"
-// Segments are optional and order is not guaranteed, so match by pattern, not position.
 const SIZE_RE = /^\d+(?:\.\d+)?\s*[KMGT]B$/i;
 const YEAR_RE = /^(?:1[0-9]\d{2}|20\d{2})$/;
 const EXT_RE = /^[A-Z][A-Z0-9]{1,6}$/;
@@ -90,9 +79,6 @@ function parseAnnasHtml(html: string, baseUrl: string): BookResult[] {
   const results: BookResult[] = [];
   const seen = new Set<string>();
 
-  // Every result row contains an anchor with href="/md5/<32-hex>".
-  // The title is the visible text of that anchor (or a sibling heading);
-  // author and metadata live in the surrounding container's text.
   const anchorRe = /<a\s+([^>]*)>([\s\S]*?)<\/a>/gi;
   let match: RegExpExecArray | null;
 
@@ -110,21 +96,15 @@ function parseAnnasHtml(html: string, baseUrl: string): BookResult[] {
     if (seen.has(md5)) continue;
 
     const linkText = decodeHtml(stripTags(inner));
-    // "Save" links have empty or "Save" text; skip them.
     if (!linkText || /^save$/i.test(linkText)) continue;
 
-    // Find the nearest container (div/tr/li) that holds the whole row.
-    // We take a window of the HTML around the anchor as a pragmatic proxy.
     const start = Math.max(0, match.index - 1200);
     const end = Math.min(html.length, match.index + 1200);
     const context = html.slice(start, end);
     const plain = decodeHtml(stripTags(context));
 
-    // Title is the anchor text.
     const title = linkText.slice(0, 200);
 
-    // Author: usually the next non-empty line after the title that is not
-    // a number, not metadata, and reasonably short.
     let author = '';
     const lines = plain
       .split(/\n+/)
@@ -132,7 +112,11 @@ function parseAnnasHtml(html: string, baseUrl: string): BookResult[] {
       .filter(Boolean);
     const titleIdx = lines.findIndex((l) => l.includes(title.slice(0, 30)));
     if (titleIdx !== -1) {
-      for (let i = titleIdx + 1; i < Math.min(lines.length, titleIdx + 6); i++) {
+      for (
+        let i = titleIdx + 1;
+        i < Math.min(lines.length, titleIdx + 6);
+        i++
+      ) {
         const l = lines[i];
         if (
           l.length >= 2 &&
@@ -149,10 +133,12 @@ function parseAnnasHtml(html: string, baseUrl: string): BookResult[] {
       }
     }
 
-    // Metadata strip: find a line containing "·" and at least one known segment.
     let meta = parseMetadataStrip('');
     for (const l of lines) {
-      if (l.includes('·') && (SIZE_RE.test(l) || YEAR_RE.test(l) || LANG_RE.test(l))) {
+      if (
+        l.includes('·') &&
+        (SIZE_RE.test(l) || YEAR_RE.test(l) || LANG_RE.test(l))
+      ) {
         meta = parseMetadataStrip(l);
         break;
       }
@@ -169,7 +155,7 @@ function parseAnnasHtml(html: string, baseUrl: string): BookResult[] {
       extension: meta.extension,
       size: meta.size,
       detailUrl: `${baseUrl}/md5/${md5}`,
-      source: 'annas', // widen BookSource later if you want it first-class
+      source: 'annas',
     });
   }
 
@@ -189,8 +175,6 @@ export async function searchAnnasArchive(
 
   for (const base of MIRRORS) {
     try {
-      // Parameters mirror the browser UI: q=query, ext=format filter (omitted),
-      // sort=year_desc for recent first, lang filter omitted.
       const url = `${base}/search?q=${encoded}&display=table`;
       const response = await fetchWithTimeout(url, timeoutMs, signal);
       if (!response.ok) {
@@ -203,6 +187,9 @@ export async function searchAnnasArchive(
         continue;
       }
       const parsed = parseAnnasHtml(html, base).slice(0, limit);
+      console.log(
+        `[Anna] ${base} html=${html.length}B parsed=${parsed.length}`,
+      );
       if (parsed.length > 0) return parsed;
     } catch (err) {
       lastError = err;

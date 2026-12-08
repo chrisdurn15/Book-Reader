@@ -1812,6 +1812,7 @@ async function searchZlibrary(q: string): Promise<SearchResult[]> {
   return [];
 }
 // === ANNAS ===
+// === ANNAS ===
 async function searchAnnas(
   q: string,
   setScraperUrl: (url: string | null) => void,
@@ -1820,21 +1821,21 @@ async function searchAnnas(
   const words = cleanQuery(q);
   if (!words.length) return [];
   const text = words.join(' ');
-  const base = 'https://annas-archive.org';
+  const base = 'https://annas-archive.li'; // Switched to .li which resolved successfully
   const searchUrl = `${base}/search?q=${encodeURIComponent(text)}`;
 
   return new Promise((resolve) => {
     annasResolverRef.current = resolve;
     setScraperUrl(searchUrl);
 
-    // Timeout after 15 seconds if Cloudflare blocks us
+    // Timeout after 20 seconds to give Cloudflare time to reload
     setTimeout(() => {
       if (annasResolverRef.current === resolve) {
         annasResolverRef.current = null;
         setScraperUrl(null); 
         resolve([]);
       }
-    }, 15000);
+    }, 20000);
   });
 }
 async function searchSource(
@@ -3141,104 +3142,103 @@ export default function ReaderScreen() {
     <View style={[styles.screen, { backgroundColor: theme.bg, paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
 
-                  {/* HIDDEN WEBVIEW FOR ANNA'S ARCHIVE */}
-      <WebView
-        ref={scraperRef}
-        source={scraperUrl ? { uri: scraperUrl } : { html: '<html><body></body></html>' }}
-        style={{ width: 0, height: 0, opacity: 0, position: 'absolute' }}
-        javaScriptEnabled={true}
-        domStorageEnabled={true}
-        onLoadEnd={() => {
-          if (scraperUrl) {
-            // Wait 3 seconds for Cloudflare to solve its challenge, then inject scraper
-            setTimeout(() => {
+      {/* HIDDEN WEBVIEW FOR ANNA'S ARCHIVE */}
+      {scraperUrl && (
+        <WebView
+          ref={scraperRef}
+          source={{ uri: scraperUrl }}
+          style={{ width: 0, height: 0, opacity: 0, position: 'absolute' }}
+          javaScriptEnabled={true}
+          domStorageEnabled={true}
+          onLoadEnd={() => {
+            // Poll every 2 seconds for up to 15 seconds to check if results are ready
+            const interval = setInterval(() => {
               const script = `
                 (function() {
-                  function sendResults() {
-                    const results = [];
-                    const seen = new Set();
-                    const anchors = document.querySelectorAll('a[href^="/md5/"]');
+                  if (!document.body || document.body.innerText.includes('Checking your browser')) return;
+                  
+                  const results = [];
+                  const seen = new Set();
+                  const anchors = document.querySelectorAll('a[href^="/md5/"]');
+                  
+                  anchors.forEach(anchor => {
+                    const href = anchor.getAttribute('href');
+                    const md5Match = href.match(/\\/md5\\/([a-f0-9]{32})/i);
+                    if (!md5Match) return;
                     
-                    anchors.forEach(anchor => {
-                      const href = anchor.getAttribute('href');
-                      const md5Match = href.match(/\\/md5\\/([a-f0-9]{32})/i);
-                      if (!md5Match) return;
+                    const md5 = md5Match[1].toLowerCase();
+                    if (seen.has(md5)) return;
+                    
+                    const linkText = anchor.textContent.trim();
+                    if (!linkText || linkText.toLowerCase() === 'save') return;
+                    
+                    let title = linkText.substring(0, 200);
+                    let author = '';
+                    
+                    const container = anchor.closest('div');
+                    if (container) {
+                      const h3 = container.querySelector('h3');
+                      if (h3) title = h3.textContent.trim();
                       
-                      const md5 = md5Match[1].toLowerCase();
-                      if (seen.has(md5)) return;
-                      
-                      const linkText = anchor.textContent.trim();
-                      if (!linkText || linkText.toLowerCase() === 'save') return;
-                      
-                      let title = linkText.substring(0, 200);
-                      let author = '';
-                      
-                      const container = anchor.closest('div');
-                      if (container) {
-                        const h3 = container.querySelector('h3');
-                        if (h3) title = h3.textContent.trim();
-                        
-                        const authorDiv = container.querySelector('.text-sm.text-gray-500');
-                        if (authorDiv) author = authorDiv.textContent.trim();
-                      }
-                      
-                      const contextText = (container ? container.textContent : '').trim();
-                      const formatMatch = contextText.match(/\\b(pdf|epub|mobi|azw3)\\b/i);
-                      const format = formatMatch ? formatMatch[1].toLowerCase() : 'pdf';
-                      
-                      const sizeMatch = contextText.match(/(\\d+(?:\\.\\d+)?)\\s*(MB|KB|GB)/i);
-                      let size = null;
-                      if (sizeMatch) {
-                        const n = parseFloat(sizeMatch[1]);
-                        const unit = sizeMatch[2].toUpperCase();
-                        if (unit === 'GB') size = n * 1e9;
-                        else if (unit === 'MB') size = n * 1e6;
-                        else if (unit === 'KB') size = n * 1e3;
-                      }
-                      
-                      seen.add(md5);
-                      results.push({
-                        key: 'annas:' + md5,
-                        source: 'annas',
-                        format: format,
-                        title: title,
-                        author: author,
-                        year: '',
-                        description: '',
-                        cover: null,
-                        pages: null,
-                        size: size,
-                        detail: ["Anna's Archive MD5: " + md5],
-                      });
+                      const authorDiv = container.querySelector('.text-sm.text-gray-500');
+                      if (authorDiv) author = authorDiv.textContent.trim();
+                    }
+                    
+                    const contextText = (container ? container.textContent : '').trim();
+                    const formatMatch = contextText.match(/\\b(pdf|epub|mobi|azw3)\\b/i);
+                    const format = formatMatch ? formatMatch[1].toLowerCase() : 'pdf';
+                    
+                    const sizeMatch = contextText.match(/(\\d+(?:\\.\\d+)?)\\s*(MB|KB|GB)/i);
+                    let size = null;
+                    if (sizeMatch) {
+                      const n = parseFloat(sizeMatch[1]);
+                      const unit = sizeMatch[2].toUpperCase();
+                      if (unit === 'GB') size = n * 1e9;
+                      else if (unit === 'MB') size = n * 1e6;
+                      else if (unit === 'KB') size = n * 1e3;
+                    }
+                    
+                    seen.add(md5);
+                    results.push({
+                      key: 'annas:' + md5,
+                      source: 'annas',
+                      format: format,
+                      title: title,
+                      author: author,
+                      year: '',
+                      description: '',
+                      cover: null,
+                      pages: null,
+                      size: size,
+                      detail: ["Anna's Archive MD5: " + md5],
                     });
-                    
+                  });
+                  
+                  if (results.length > 0) {
                     window.ReactNativeWebView.postMessage(JSON.stringify({
                       type: 'annas-results',
                       results: results
                     }));
                   }
-                  
-                  if (document.readyState === 'complete') {
-                    setTimeout(sendResults, 1000);
-                  } else {
-                    window.addEventListener('load', () => setTimeout(sendResults, 1000));
-                  }
                 })();
               `;
               scraperRef.current?.injectJavaScript(script);
-            }, 3000);
-          }
-        }}
-        onMessage={(event: WebViewMessageEvent) => {
-          try {
-            const data = JSON.parse(event.nativeEvent.data);
-            if (data.type === 'annas-results' && annasResolverRef.current) {
-              annasResolverRef.current(data.results);
-              annasResolverRef.current = null;
-            }
-          } catch (e) {}
-        }}
-      />
+            }, 2000);
+
+            setTimeout(() => clearInterval(interval), 15000);
+          }}
+          onMessage={(event: WebViewMessageEvent) => {
+            try {
+              const data = JSON.parse(event.nativeEvent.data);
+              if (data.type === 'annas-results' && annasResolverRef.current) {
+                annasResolverRef.current(data.results);
+                annasResolverRef.current = null;
+                setScraperUrl(null); // Unmount WebView
+              }
+            } catch (e) {}
+          }}
+        />
+      )}
 
       {showTopRow && (
         <View style={styles.topRow}>

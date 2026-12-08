@@ -14,7 +14,7 @@ import {
   TextInput,
   useWindowDimensions,
   View,
-  ListViewToken,
+  Linking,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Stack } from 'expo-router';
@@ -1289,8 +1289,9 @@ function buildBook(rawPages: RawItem[][], outline: OutlineItem[]): Book {
   });
 
   return { kind: 'pdf', pages: bookPages, flat, flatStart, srcOf, pageOfSrc, toc, links, note };
-}// ---- Finding books online ---------------------------------------------------------------
-type SourceKey = 'ia' | 'ol' | 'gutenberg' | 'commons' | 'oapen' | 'doab' | 'google' | 'wikisource' | 'arxiv' | 's2' | 'nasa' | 'libgen' | 'zlibrary'; // === LIBGEN+ZLIB ===
+}
+// ---- Finding books online ---------------------------------------------------------------
+type SourceKey = 'ia' | 'ol' | 'gutenberg' | 'commons' | 'oapen' | 'doab' | 'google' | 'wikisource' | 'arxiv' | 's2' | 'nasa' | 'libgen' | 'zlibrary' | 'annas';
 type SearchResult = {
   format?: 'pdf' | 'epub';
   key: string;
@@ -1304,7 +1305,6 @@ type SearchResult = {
   size: number | null;
   detail: string[];
   ia?: string[];
-  // Open-access papers can live on any publisher's site: allow any https host (the file header is still checked).
   anyHost?: boolean;
   getUrl: () => Promise<{ url: string; size: number | null }>;
 };
@@ -1319,20 +1319,21 @@ const SOURCES: Array<{ key: SourceKey; label: string; on: boolean }> = [
   { key: 'doab', label: 'DOAB', on: true },
   { key: 'google', label: 'Google Books (free)', on: true },
   { key: 'wikisource', label: 'Wikisource (EPUB)', on: true },
-  { key: 'libgen', label: 'LibGen', on: true },            // === LIBGEN ===
-  { key: 'zlibrary', label: 'Z-Library', on: false },      // === ZLIB ===
+  { key: 'libgen', label: 'LibGen', on: true },
+  { key: 'annas', label: "Anna's Archive", on: true },
+  { key: 'zlibrary', label: 'Z-Library', on: false },
   { key: 'arxiv', label: 'arXiv (papers)', on: false },
   { key: 's2', label: 'Semantic Scholar (papers)', on: false },
   { key: 'nasa', label: 'NASA reports', on: false },
 ];
 
-// === LIBGEN+ZLIB ===
 const ALLOWED_HOSTS = [
   'archive.org', 'wikimedia.org', 'oapen.org', 'doabooks.org', 'arxiv.org',
   'openlibrary.org', 'gutenberg.org', 'nasa.gov',
   'google.com', 'googleusercontent.com', 'googleapis.com', 'wikisource.org', 'wmcloud.org',
   'libgen.is', 'libgen.li', 'libgen.rs', 'library.lol',
   '1lib.fr', 'z-lib.io', 'z-library.ec', 'z-library.sk',
+  'annas-archive.org', 'annas-archive.gl', 'annas-archive.li'
 ];
 function allowedUrl(u: string): boolean {
   const m = u.match(/^https:\/\/([^\/:?#]+)/i);
@@ -1374,7 +1375,6 @@ function cleanQuery(q: string): string[] {
   return q
     .replace(/[+&|!(){}\[\]^"~*?:\\\/<>=@#$%;,.]+/g, ' ')
     .split(/\s+/)
-    // Keep hyphenated words like "self-help" whole; drop stray leading/trailing hyphens.
     .map((w) => w.replace(/^-+|-+$/g, '').replace(/-{2,}/g, '-'))
     .filter(Boolean)
     .slice(0, 8);
@@ -1614,23 +1614,38 @@ function parseArxiv(xml: string): SearchResult[] {
   return out;
 }
 
-// === LIBGEN === LibGen has no official API; scrape the simple-view search of the
-// current "libgen+" mirrors and pull the MD5 out of each result row.
+// === LIBGEN ===
 type LibGenRow = { md5: string; title: string; ext: 'pdf' | 'epub'; size: number | null };
 
 function parseLibgenHtml(html: string): LibGenRow[] {
   const rows: LibGenRow[] = [];
   const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
   let m: RegExpExecArray | null;
+  
   while ((m = trRe.exec(html)) !== null) {
     const row = m[1];
     const md5m = row.match(/\b([a-f0-9]{32})\b/i);
     if (!md5m) continue;
     const md5 = md5m[1].toLowerCase();
-    const linkm = row.match(/<a[^>]+href="([^"]*md5=[^"]*)"[^>]*>([\s\S]*?)<\/a>/i);
-    if (!linkm) continue;
-    const title = stripHtml(linkm[2]).trim();
+    
+    const anchorRe = /<a\s+([^>]*)>([\s\S]*?)<\/a>/gi;
+    let a: RegExpExecArray | null;
+    let title = '';
+    
+    while ((a = anchorRe.exec(row)) !== null) {
+      const href = a[1];
+      const text = stripHtml(a[2]).trim();
+      
+      // Skip download links and mirror labels
+      if (/\/(get\.php|ads\.php|torrents?\.php|\/main\/)/i.test(href)) continue;
+      if (/^(libgen(\.[a-z]+)?|library\.lol|libgen\.gs|libgen\.pm|libgen\.is|libgen\.rs|libgen\.li|libgen\.lc|libgen\.vg|libgen\.la|libgen\.bz|libgen\.gl|libgen\.st|cdn|torrent|torrents|magzdb|nexus|1lib|z-lib|zlibrary)$/i.test(text)) continue;
+      if (href.includes('md5=') && text.length > title.length) {
+        title = text;
+      }
+    }
+
     if (!title || title.length < 2) continue;
+    
     const extm = row.match(/\b(pdf|epub)\b/i);
     const ext = (extm ? extm[1].toLowerCase() : 'pdf') as 'pdf' | 'epub';
     const sizem = row.match(/(\d+(?:\.\d+)?)\s*(MB|KB|GB|B)\b/i);
@@ -1689,7 +1704,6 @@ const CANDIDATE_MIRRORS = [
 let cachedLibgenMirror: { base: string; at: number } | null = null;
 
 async function findLiveLibgenMirror(): Promise<string | null> {
-  // Reuse a mirror found in the last 5 minutes.
   if (cachedLibgenMirror && Date.now() - cachedLibgenMirror.at < 5 * 60 * 1000) {
     return cachedLibgenMirror.base;
   }
@@ -1725,8 +1739,7 @@ async function searchLibgen(q: string): Promise<SearchResult[]> {
   }
 }
 
-// === ZLIB === Uses the unofficial EAPI JSON endpoints. Requires remix_userid /
-// remix_userkey cookies from a signed-in account (see the drawer UI).
+// === ZLIB ===
 let zlibAuth: { userid: string; userkey: string } | null = null;
 export function setZlibAuth(userid: string, userkey: string) {
   zlibAuth = { userid, userkey };
@@ -1799,13 +1812,109 @@ async function searchZlibrary(q: string): Promise<SearchResult[]> {
   return [];
 }
 
+// === ANNAS ===
+async function searchAnnas(q: string): Promise<SearchResult[]> {
+  const words = cleanQuery(q);
+  if (!words.length) return [];
+  const text = words.join(' ');
+  const bases = ['https://annas-archive.org', 'https://annas-archive.gl', 'https://annas-archive.li'];
+  const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+  
+  for (const base of bases) {
+    try {
+      const url = base + '/search?q=' + encodeURIComponent(text) + '&display=table';
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 15000);
+      let html = '';
+      try {
+        const r = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': UA } });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        html = await r.text();
+      } finally {
+        clearTimeout(timer);
+      }
+      
+      if (html.length < 2000) continue;
+      
+      const results: SearchResult[] = [];
+      const seen = new Set<string>();
+      const anchorRe = /<a\s+([^>]*)>([\s\S]*?)<\/a>/gi;
+      let match: RegExpExecArray | null;
+      
+      while ((match = anchorRe.exec(html))) {
+        const attrs = match[1];
+        const inner = match[2];
+        const hrefMatch = attrs.match(/href\s*=\s*"([^"]*)"/i);
+        if (!hrefMatch) continue;
+        const href = hrefMatch[1];
+        const md5Match = href.match(/\/md5\/([a-f0-9]{32})/i);
+        if (!md5Match) continue;
+        const md5 = md5Match[1].toLowerCase();
+        if (seen.has(md5)) continue;
+        
+        const linkText = stripHtml(inner);
+        if (!linkText || /^save$/i.test(linkText)) continue;
+        
+        const start = Math.max(0, match.index - 1200);
+        const end = Math.min(html.length, match.index + 1200);
+        const context = stripHtml(html.slice(start, end));
+        
+        const title = linkText.slice(0, 200);
+        let author = '';
+        const lines = context.split(/\n+/).map(l => l.trim()).filter(Boolean);
+        const titleIdx = lines.findIndex(l => l.includes(title.slice(0, 30)));
+        if (titleIdx !== -1) {
+          for (let i = titleIdx + 1; i < Math.min(lines.length, titleIdx + 6); i++) {
+            const l = lines[i];
+            if (l.length >= 2 && l.length < 100 && !/^\d+[.,]?\d*$/.test(l) && !/^(english|save|download|book|fiction|nonfiction)/i.test(l)) {
+              author = l;
+              break;
+            }
+          }
+        }
+        
+        const extMatch = context.match(/\b(pdf|epub|mobi|azw3|djvu)\b/i);
+        const format = (extMatch ? extMatch[1].toLowerCase() : 'pdf') as 'pdf' | 'epub';
+        const sizeMatch = context.match(/(\d+(?:\.\d+)?)\s*(MB|KB|GB)\b/i);
+        let size: number | null = null;
+        if (sizeMatch) {
+          const n = parseFloat(sizeMatch[1]);
+          const u = sizeMatch[2].toUpperCase();
+          size = u === 'GB' ? n * 1e9 : u === 'MB' ? n * 1e6 : n * 1e3;
+        }
+
+        seen.add(md5);
+        results.push({
+          key: 'annas:' + md5,
+          source: 'annas',
+          format,
+          title,
+          author,
+          year: '',
+          description: '',
+          cover: null,
+          pages: null,
+          size,
+          detail: ["Anna's Archive MD5: " + md5, 'Mirror: ' + base.replace(/^https?:\/\//, '')],
+          getUrl: async () => {
+            return { url: base + '/md5/' + md5, size };
+          }
+        });
+      }
+      
+      if (results.length > 0) return results;
+    } catch {
+      // try next base
+    }
+  }
+  return [];
+}
+
 async function searchSource(src: SourceKey, q: string): Promise<SearchResult[]> {
   const words = cleanQuery(q);
   if (words.length === 0) return [];
   const text = words.join(' ');
   if (src === 'ia') {
-    // Each word must be in the title or author; results come back in relevance order.
-    // If that finds nothing, fall back to matching the words anywhere in the record.
     const term = (w: string) => (w.includes('-') ? '"' + w.toLowerCase() + '"' : w.toLowerCase());
     const filters =
       ' AND mediatype:texts AND format:("Text PDF" OR "Additional Text PDF") AND -access-restricted-item:true';
@@ -1821,7 +1930,6 @@ async function searchSource(src: SourceKey, q: string): Promise<SearchResult[]> 
   if (src === 'ol') {
     const url =
       'https://openlibrary.org/search.json?q=' + encodeURIComponent(text) +
-      // ebook_access=public asks for free-to-read books only, instead of dropping borrow-only ones afterwards.
       '&has_fulltext=true&ebook_access=public&limit=40&fields=key,title,author_name,first_publish_year,cover_i,ia,public_scan_b,number_of_pages_median,language,subject';
     return parseOl(await getJson(url));
   }
@@ -1864,9 +1972,11 @@ async function searchSource(src: SourceKey, q: string): Promise<SearchResult[]> 
       '&limit=20&openAccessPdf&fields=' + encodeURIComponent('title,authors,year,abstract,openAccessPdf');
     return parseS2(await getJson(url));
   }
-  // === LIBGEN+ZLIB ===
   if (src === 'libgen') {
     return searchLibgen(text);
+  }
+  if (src === 'annas') {
+    return searchAnnas(text);
   }
   if (src === 'zlibrary') {
     return searchZlibrary(text);
@@ -1915,7 +2025,6 @@ function parseGoogle(json: any): SearchResult[] {
 function parseWikisource(json: any): SearchResult[] {
   const hits: any[] = (json && json.query && json.query.search) || [];
   return hits
-    // Subpages ("Book/Chapter 3") are parts of a work; the export of the main page already includes them.
     .filter((h) => h && h.title && !String(h.title).includes('/'))
     .map((h) => {
       const title = String(h.title);
@@ -1973,7 +2082,6 @@ function searchNorm(s: string): string {
     .trim();
 }
 
-// How well a result matches the search: title words count most, then author, then description.
 function scoreResult(r: SearchResult, q: string): number {
   const words = searchNorm(q).split(' ').filter(Boolean);
   if (words.length === 0) return 0;
@@ -2006,14 +2114,12 @@ function scoreResult(r: SearchResult, q: string): number {
 }
 
 function mergeResults(lists: SearchResult[][], q: string): SearchResult[] {
-  // Open Library results are Internet Archive scans with better metadata: drop the duplicate IA entries.
   const olIds = new Set<string>();
   lists.forEach((l) => l.forEach((r) => r.source === 'ol' && (r.ia || []).forEach((x) => olIds.add(x))));
   const scored: Array<{ r: SearchResult; score: number; order: number }> = [];
   lists.forEach((l, li) =>
     l.forEach((r, i) => {
       if (r.source === 'ia' && r.ia && olIds.has(r.ia[0])) return;
-      // Each site's own ranking counts a little, so its best match stays near its top.
       scored.push({ r, score: scoreResult(r, q) - i * 0.5, order: li * 1000 + i });
     })
   );
@@ -2024,7 +2130,6 @@ function mergeResults(lists: SearchResult[][], q: string): SearchResult[] {
   for (const { r } of scored) {
     if (seenKeys.has(r.key)) continue;
     seenKeys.add(r.key);
-    // The same book in the same format from two sites: keep only the better-matching copy.
     const authorLast = searchNorm(r.author.split(',')[0]).split(' ').pop() || '';
     if (authorLast) {
       const book = searchNorm(r.title).slice(0, 80) + '|' + authorLast + '|' + (r.format || 'pdf');
@@ -2248,7 +2353,8 @@ function fitFont(blocks: Block[], width: number, height: number, max: number, se
   for (let f = max; f > 11; f -= 0.5) if (need(f) <= height) return f;
   return Math.min(max, 11);
 }
-// END_LOGIC// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
 // Reader themes and view modes
 // ---------------------------------------------------------------------------
 const THEMES = {
@@ -2384,9 +2490,9 @@ export default function ReaderScreen() {
   const [query, setQuery] = useState('');
   const [enabled, setEnabled] = useState<Record<SourceKey, boolean>>({
     ia: true, ol: true, gutenberg: true, commons: true, oapen: true, doab: true, google: true, wikisource: true, s2: false,
-    libgen: true, zlibrary: false, arxiv: false, nasa: false, // === LIBGEN+ZLIB ===
+    libgen: true, annas: true, zlibrary: false, arxiv: false, nasa: false,
   });
-  // === ZLIB UI === memory-only Z-Library credentials
+  
   const [zUserId, setZUserId] = useState('');
   const [zUserKey, setZUserKey] = useState('');
   const [zSaved, setZSaved] = useState(false);
@@ -2410,7 +2516,7 @@ export default function ReaderScreen() {
   const drawerW = Math.min(380, winW * 0.86);
 
   const onViewable = useRef(
-    ({ viewableItems }: { viewableItems: ListViewToken[] }) => {
+    ({ viewableItems }: { viewableItems: any[] }) => {
       const first = viewableItems.find((v) => v.item)?.item as Block | undefined;
       if (first) {
         currentPageRef.current = first.page;
@@ -2641,7 +2747,6 @@ export default function ReaderScreen() {
     setSearchNotes([]);
     setExpanded(null);
     setDl({});
-    // Show each site's results as soon as they arrive instead of waiting for the slowest one.
     const id = ++searchIdRef.current;
     const lists: SearchResult[][] = active.map(() => []);
     const notes: Array<string | null> = active.map(() => null);
@@ -2680,7 +2785,6 @@ export default function ReaderScreen() {
     const ext = r.format === 'epub' ? '.epub' : '.pdf';
     setDl((d) => ({ ...d, [r.key]: { pct: 0 } }));
 
-    // === ZLIB === Authed fetch, because createDownloadResumable can't send headers.
     if (r.source === 'zlibrary' && zlibAuth) {
       let dest = '';
       try {
@@ -2725,7 +2829,13 @@ export default function ReaderScreen() {
       }
       return;
     }
-    // === end ZLIB ===
+    
+    if (r.source === 'annas') {
+       const url = (await r.getUrl()).url;
+       Linking.openURL(url);
+       setDl((d) => ({ ...d, [r.key]: { pct: 100 } }));
+       return;
+    }
 
     let dest = '';
     try {

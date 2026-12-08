@@ -1811,8 +1811,7 @@ async function searchZlibrary(q: string): Promise<SearchResult[]> {
   }
   return [];
 }
-
-                   // === ANNAS ===
+// === ANNAS ===
 async function searchAnnas(
   q: string,
   setScraperUrl: (url: string | null) => void,
@@ -1838,104 +1837,16 @@ async function searchAnnas(
     }, 15000);
   });
 }
-
-    webViewRef.current?.addEventListener('message', onMessage);
-
-    // Inject JavaScript to extract data and send it back
-    const script = `
-      (function() {
-        function sendResults() {
-          const results = [];
-          const seen = new Set();
-          const anchors = document.querySelectorAll('a[href^="/md5/"]');
-          
-          anchors.forEach(anchor => {
-            const href = anchor.getAttribute('href');
-            const md5Match = href.match(/\\/md5\\/([a-f0-9]{32})/i);
-            if (!md5Match) return;
-            
-            const md5 = md5Match[1].toLowerCase();
-            if (seen.has(md5)) return;
-            
-            // Skip "Save" buttons and similar
-            const linkText = anchor.textContent.trim();
-            if (!linkText || linkText.toLowerCase() === 'save') return;
-            
-            // Try to find the title and author
-            let title = linkText.substring(0, 200);
-            let author = '';
-            
-            // Anna's Archive structure: the title is often in an h3 tag
-            const container = anchor.closest('div');
-            if (container) {
-              const h3 = container.querySelector('h3');
-              if (h3) title = h3.textContent.trim();
-              
-              // Try to find author - usually a div with a specific class
-              const authorDiv = container.querySelector('.text-sm.text-gray-500');
-              if (authorDiv) author = authorDiv.textContent.trim();
-            }
-            
-            // Try to find format and size from text
-            const contextText = (container ? container.textContent : '').trim();
-            const formatMatch = contextText.match(/\\b(pdf|epub|mobi|azw3)\\b/i);
-            const format = formatMatch ? formatMatch[1].toLowerCase() : 'pdf';
-            
-            const sizeMatch = contextText.match(/(\\d+(?:\\.\\d+)?)\\s*(MB|KB|GB)/i);
-            let size = null;
-            if (sizeMatch) {
-              const n = parseFloat(sizeMatch[1]);
-              const unit = sizeMatch[2].toUpperCase();
-              if (unit === 'GB') size = n * 1e9;
-              else if (unit === 'MB') size = n * 1e6;
-              else if (unit === 'KB') size = n * 1e3;
-            }
-            
-            seen.add(md5);
-            results.push({
-              key: 'annas:' + md5,
-              source: 'annas',
-              format: format,
-              title: title,
-              author: author,
-              year: '',
-              description: '',
-              cover: null,
-              pages: null,
-              size: size,
-              detail: ["Anna's Archive MD5: " + md5],
-            });
-          });
-          
-          window.ReactNativeWebView.postMessage(JSON.stringify({
-            type: 'annas-results',
-            results: results
-          }));
-        }
-        
-        // Wait for the page to fully load, then send results
-        if (document.readyState === 'complete') {
-          setTimeout(sendResults, 1000); // Small delay to let JS render
-        } else {
-          window.addEventListener('load', () => setTimeout(sendResults, 1000));
-        }
-      })();
-    `;
-
-    webViewRef.current?.injectJavaScript(script);
-    webViewRef.current?.injectJavaScript(`window.location.href = '${searchUrl}'; true;`);
-
-    // Timeout after 15 seconds
-    setTimeout(() => {
-      webViewRef.current?.removeEventListener('message', onMessage);
-      resolve([]);
-    }, 15000);
-  });
-
-async function searchSource(src: SourceKey, q: string): Promise<SearchResult[]> {
+async function searchSource(
+  src: SourceKey, 
+  q: string,
+  setScraperUrl: (url: string | null) => void,
+  annasResolverRef: React.MutableRefObject<((results: SearchResult[]) => void) | null>
+): Promise<SearchResult[]> {
   const words = cleanQuery(q);
   if (words.length === 0) return [];
   const text = words.join(' ');
+  
   if (src === 'ia') {
     const term = (w: string) => (w.includes('-') ? '"' + w.toLowerCase() + '"' : w.toLowerCase());
     const filters =
@@ -1998,11 +1909,12 @@ async function searchSource(src: SourceKey, q: string): Promise<SearchResult[]> 
     return searchLibgen(text);
   }
   if (src === 'annas') {
-    return searchAnnas(text, scraperRef);
+    return searchAnnas(text, setScraperUrl, annasResolverRef);
   }
   if (src === 'zlibrary') {
     return searchZlibrary(text);
   }
+  
   const url =
     'https://export.arxiv.org/api/query?search_query=' + words.map((w) => 'all:' + encodeURIComponent(w)).join('+AND+') +
     '&max_results=15&sortBy=relevance';
@@ -2781,7 +2693,7 @@ export default function ReaderScreen() {
     await Promise.all(
       active.map(async (src, i) => {
         try {
-          lists[i] = await searchSource(src.key, q);
+          lists[i] = await searchSource(src.key, q, setScraperUrl, annasResolverRef);
           if (lists[i].length === 0) notes[i] = src.label + ': no results';
           counts[i] = src.label + '=' + lists[i].length;
         } catch (e) {
@@ -3229,7 +3141,7 @@ export default function ReaderScreen() {
     <View style={[styles.screen, { backgroundColor: theme.bg, paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
 
-            {/* HIDDEN WEBVIEW FOR ANNA'S ARCHIVE */}
+                  {/* HIDDEN WEBVIEW FOR ANNA'S ARCHIVE */}
       <WebView
         ref={scraperRef}
         source={scraperUrl ? { uri: scraperUrl } : { html: '<html><body></body></html>' }}

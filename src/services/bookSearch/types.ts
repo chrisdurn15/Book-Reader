@@ -1,4 +1,4 @@
-export type BookSource = 'libgen' | 'zlibrary';
+export type BookSource = 'libgen' | 'zlibrary' | 'annas';
 
 export interface BookResult {
   id: string;

@@ -7,14 +7,17 @@ import { RateLimiter } from './rateLimiter';
 
 export * from './types';
 export { searchLibGen } from './providers/libgen';
-export { searchZLibrary, setZLibraryConfig, isZLibraryConfigured } from './providers/zlibrary';
+export {
+  searchZLibrary,
+  setZLibraryConfig,
+  isZLibraryConfigured,
+} from './providers/zlibrary';
 export { searchAnnasArchive } from './providers/annas-archive';
 export { TTLCache } from './cache';
 export { RateLimiter } from './rateLimiter';
 
 const cache = new TTLCache<BookResult[]>(5 * 60 * 1000, 200);
 
-// One limiter per source — they don't share a queue.
 const libgenLimiter = new RateLimiter(1500);
 const zlibLimiter = new RateLimiter(2000);
 const annasLimiter = new RateLimiter(2500);
@@ -32,6 +35,8 @@ export async function searchBooks(
     libgen: () => libgenLimiter.schedule(() => searchLibGen(query, options)),
     zlibrary: () => zlibLimiter.schedule(() => searchZLibrary(query, options)),
   };
+
+  console.log('[searchBooks] sources:', sources);
 
   return Promise.all(
     sources.map(async (source): Promise<ProviderResult> => {

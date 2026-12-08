@@ -1,9 +1,6 @@
 import { BookResult, SearchOptions } from '../types';
 
-// As of Dec 2026, only libgen.li is reliably serving results.
-// libgen.vg is kept as a single fallback; the rest are blocked or 502.
 const MIRRORS = ['https://libgen.li', 'https://libgen.vg'];
-
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -175,7 +172,6 @@ async function fetchOneMirror(
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<BookResult[]> {
-  // Full parameter set — missing open/phrase/column can return a stub page.
   const url = `${mirror}/index.php?req=${encodedQuery}&open=0&res=25&view=simple&phrase=1&column=def`;
   const response = await fetchWithTimeout(
     url,
@@ -188,7 +184,6 @@ async function fetchOneMirror(
   );
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const html = await response.text();
-  // 502 pages from libgen.li are often >2KB but contain no results table.
   if (html.length < 2000 || html.includes('502 Bad Gateway')) {
     throw new Error(`Blocked? response only ${html.length} bytes`);
   }

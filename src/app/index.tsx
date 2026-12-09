@@ -21,6 +21,7 @@ import { Stack } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
+import { LIBGEN_MIRRORS, ANNAS_MIRRORS, MIRROR_CONFIG, ZLIBRARY_MIRRORS } from '../constants/mirrors';
 
 const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
 
@@ -1380,11 +1381,15 @@ function cleanQuery(q: string): string[] {
     .slice(0, 8);
 }
 
-async function fetchWithTimeout(url: string, ms = 15000): Promise<Response> {
+async function fetchWithTimeout(url: string, ms = 15000, ua?: string, retryCount = 0): Promise<Response> {
+  const adjustedMs = ms + (retryCount * 2000);
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), ms);
+  const t = setTimeout(() => ctrl.abort(), adjustedMs);
   try {
-    const r = await fetch(url, { signal: ctrl.signal });
+    const r = await fetch(url, {
+      signal: ctrl.signal,
+      headers: ua ? { 'User-Agent': ua } : {},
+    });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r;
   } finally {
@@ -1392,27 +1397,15 @@ async function fetchWithTimeout(url: string, ms = 15000): Promise<Response> {
   }
 }
 async function getJson(url: string): Promise<any> {
-  return (await fetchWithTimeout(url)).json();
+  return (await fetchWithTimeout(url, 15000, getRandomUserAgent())).json();
 }
 async function getText(url: string): Promise<string> {
-  return (await fetchWithTimeout(url)).text();
+  return (await fetchWithTimeout(url, 15000, getRandomUserAgent())).text();
 }
-async function getTextWithUA(url: string, ua: string, ms = 15000): Promise<string> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), ms);
-  try {
-    const r = await fetch(url, {
-      signal: ctrl.signal,
-      headers: {
-        'User-Agent': ua,
-        Accept: 'text/html,application/xhtml+xml',
-      },
-    });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    return await r.text();
-  } finally {
-    clearTimeout(t);
-  }
+async function getTextWithUA(url: string, ua: string, ms = 15000, retryCount = 0): Promise<string> {
+  const r = await fetchWithTimeout(url, ms, ua, retryCount);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return await r.text();
 }
 async function iaPdfUrl(ids: string[]): Promise<{ url: string; size: number | null }> {
   let sawImageOnly = false;
@@ -1703,22 +1696,35 @@ const CANDIDATE_MIRRORS = [
 
 let cachedLibgenMirror: { base: string; at: number } | null = null;
 
+async function checkMirrorHealth(base: string): Promise<boolean> {
+  try {
+    const r = await fetchWithTimeout(base + '/', 5000);
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function getHealthyMirror(mirrors: string[]): Promise<string | null> {
+  for (const base of mirrors) {
+    if (await checkMirrorHealth(base)) {
+      return base;
+    }
+  }
+  return null;
+}
+
+let cachedLibgenMirror: { base: string; at: number } | null = null;
+
 async function findLiveLibgenMirror(): Promise<string | null> {
   if (cachedLibgenMirror && Date.now() - cachedLibgenMirror.at < 5 * 60 * 1000) {
     return cachedLibgenMirror.base;
   }
-  for (const base of CANDIDATE_MIRRORS) {
-    try {
-      const r = await fetchWithTimeout(base + '/', 5000);
-      if (r.ok) {
-        cachedLibgenMirror = { base, at: Date.now() };
-        return base;
-      }
-    } catch {
-      // try next
-    }
+  const base = await getHealthyMirror(LIBGEN_MIRRORS);
+  if (base) {
+    cachedLibgenMirror = { base, at: Date.now() };
   }
-  return null;
+  return base;
 }
 
 async function searchLibgen(q: string): Promise<SearchResult[]> {
@@ -1730,8 +1736,9 @@ async function searchLibgen(q: string): Promise<SearchResult[]> {
     const url =
       base + '/index.php?req=' + encodeURIComponent(words.join(' ')) +
       '&columns[]=t&columns[]=a&objects[]=f&open=0&res=25&view=simple&phrase=1';
-    const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+    const UA = getRandomUserAgent();
     const html = await getTextWithUA(url, UA);
+
     const rows = parseLibgenHtml(html);
     return rows.map((r) => libgenResult(r, base));
   } catch {
@@ -1761,8 +1768,8 @@ async function searchZlibrary(q: string): Promise<SearchResult[]> {
   if (!zlibAuth) return [];
   const words = cleanQuery(q);
   if (!words.length) return [];
-  const bases = ['https://1lib.fr', 'https://z-library.ec', 'https://z-library.sk'];
-  for (const base of bases) {
+
+  for (const base of ZLIBRARY_MIRRORS) {
     try {
       const url = base + '/eapi/book/search?message=' + encodeURIComponent(words.join(' ')) + '&limit=20';
       const ctrl = new AbortController();
@@ -1774,6 +1781,7 @@ async function searchZlibrary(q: string): Promise<SearchResult[]> {
           headers: {
             'remix-userid': zlibAuth.userid,
             'remix-userkey': zlibAuth.userkey,
+            'User-Agent': getRandomUserAgent(),
             Accept: 'application/json',
           },
         });
@@ -1821,21 +1829,32 @@ async function searchAnnas(
   const words = cleanQuery(q);
   if (!words.length) return [];
   const text = words.join(' ');
-  const base = 'https://annas-archive.li'; // Switched to .li which resolved successfully
-  const searchUrl = `${base}/search?q=${encodeURIComponent(text)}`;
 
   return new Promise((resolve) => {
     annasResolverRef.current = resolve;
-    setScraperUrl(searchUrl);
 
-    // Timeout after 20 seconds to give Cloudflare time to reload
-    setTimeout(() => {
-      if (annasResolverRef.current === resolve) {
+    const tryMirrors = async (index: number): Promise<void> => {
+      if (index >= ANNAS_MIRRORS.length) {
         annasResolverRef.current = null;
-        setScraperUrl(null); 
+        setScraperUrl(null);
         resolve([]);
+        return;
       }
-    }, 20000);
+
+      const base = ANNAS_MIRRORS[index];
+      const searchUrl = `${base}/search?q=${encodeURIComponent(text)}`;
+      setScraperUrl(searchUrl);
+
+      // Wait 20 seconds for results from the WebView
+      setTimeout(() => {
+        if (annasResolverRef.current === resolve) {
+          // No results received yet, try next mirror in the list
+          tryMirrors(index + 1);
+        }
+      }, 20000);
+    };
+
+    tryMirrors(0);
   });
 }
 async function searchSource(
@@ -2779,6 +2798,15 @@ export default function ReaderScreen() {
     try {
       const { url, size } = await r.getUrl();
       if (!(r.anyHost ? /^https:\/\/[^\s]+$/i.test(url) : allowedUrl(url))) throw new Error('Unexpected download address.');
+
+      // Pre-flight check: Verify the file exists and has the correct format before starting the download.
+      const preflight = await fetchWithTimeout(url, 10000, getRandomUserAgent());
+      if (!preflight.ok) throw new Error('Pre-flight check failed (HTTP ' + preflight.status + ').');
+
+      const head = await preflight.text();
+      const okHead = r.format === 'epub' ? head.startsWith('UEsD') : head.startsWith('JVBER');
+      if (!okHead) throw new Error(r.format === 'epub' ? 'The site sent something that is not an EPUB.' : 'The site sent something that is not a PDF.');
+
       await FileSystem.makeDirectoryAsync(libDir, { intermediates: true });
       const id = String(Date.now());
       dest = libDir + id + ext;
@@ -2793,15 +2821,25 @@ export default function ReaderScreen() {
       if (!res || res.status !== 200) {
         throw new Error('The site did not send the file (error ' + (res ? res.status : '?') + ').');
       }
-      const head = await FileSystem.readAsStringAsync(dest, { encoding: 'base64', position: 0, length: 8 });
-      const okHead = r.format === 'epub' ? head.startsWith('UEsD') : head.startsWith('JVBER');
-      if (!okHead) throw new Error(r.format === 'epub' ? 'The site sent something that is not an EPUB.' : 'The site sent something that is not a PDF.');
+
       const src = SOURCES.find((x) => x.key === r.source);
       await saveLibrary([
         { id, key: r.key, title: r.title, author: r.author, file: id + ext, source: src ? src.label : '', added: Date.now() },
         ...libRef.current,
       ]);
       setDl((d) => ({ ...d, [r.key]: { pct: 100 } }));
+    } catch (e) {
+      if (dest) {
+        try {
+          await FileSystem.deleteAsync(dest, { idempotent: true });
+        } catch (e2) {
+          // nothing to clean up
+        }
+      }
+      const msg = e instanceof Error ? e.message : String(e);
+      setDl((d) => ({ ...d, [r.key]: { pct: 0, error: msg } }));
+    }
+ } }));
     } catch (e) {
       if (dest) {
         try {
@@ -3251,6 +3289,12 @@ export default function ReaderScreen() {
           <Text style={[styles.topCounter, { color: theme.muted }]}>{counter}</Text>
         </View>
       )}
+      {showTopRow && book && (
+        <View style={{ height: 4, width: '100%', backgroundColor: theme.muted, opacity: 0.3 }}>
+          <View style={{ height: 4, width: `${progress * 100}%`, backgroundColor: theme.text }} />
+        </View>
+      )}
+
 
       <View pointerEvents={origActive ? 'auto' : 'none'} style={origActive ? styles.viewerFull : styles.hiddenWrap}>
         <WebView<{}>

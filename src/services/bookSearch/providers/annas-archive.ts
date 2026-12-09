@@ -1,4 +1,5 @@
 import { BookResult, SearchOptions } from '../types';
+import { getRandomUserAgent } from '../../constants/network';
 
 const MIRRORS = [
   'https://annas-archive.org',
@@ -6,14 +7,11 @@ const MIRRORS = [
   'https://annas-archive.li',
 ];
 
-const BROWSER_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-  '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-
 async function fetchWithTimeout(
   url: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  headers?: Record<string, string>,
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -22,7 +20,11 @@ async function fetchWithTimeout(
   try {
     return await fetch(url, {
       method: 'GET',
-      headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+      headers: {
+        'User-Agent': headers?.['User-Agent'] ?? getRandomUserAgent(),
+        'Accept': 'text/html',
+        ...headers
+      },
       signal: controller.signal,
     });
   } finally {
@@ -172,18 +174,26 @@ export async function searchAnnasArchive(
   const encoded = encodeURIComponent(trimmed);
 
   let lastError: unknown = null;
+  let retryCount = 0;
 
   for (const base of MIRRORS) {
     try {
       const url = `${base}/search?q=${encoded}&display=table`;
-      const response = await fetchWithTimeout(url, timeoutMs, signal);
+      const response = await fetchWithTimeout(
+        url,
+        timeoutMs * (1 + retryCount),
+        signal,
+        { 'User-Agent': getRandomUserAgent() }
+      );
       if (!response.ok) {
         lastError = new Error(`HTTP ${response.status}`);
+        retryCount++;
         continue;
       }
       const html = await response.text();
       if (html.length < 2000) {
         lastError = new Error(`short response (${html.length} bytes)`);
+        retryCount++;
         continue;
       }
       const parsed = parseAnnasHtml(html, base).slice(0, limit);
@@ -193,6 +203,7 @@ export async function searchAnnasArchive(
       if (parsed.length > 0) return parsed;
     } catch (err) {
       lastError = err;
+      retryCount++;
     }
   }
 

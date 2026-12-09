@@ -1,9 +1,8 @@
 import { BookResult, SearchOptions } from '../types';
+import { getRandomUserAgent } from '../../constants/network';
 
 const MIRRORS = ['https://libgen.li', 'https://libgen.vg'];
-const BROWSER_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-  '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
 
 const FAILURE_COOLDOWN_MS = 60_000;
 const mirrorHealth = new Map<string, number>();
@@ -23,13 +22,22 @@ async function fetchWithTimeout(
   opts: RequestInit,
   timeoutMs: number,
   externalSignal?: AbortSignal,
+  headers?: Record<string, string>,
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const onAbort = () => controller.abort();
   externalSignal?.addEventListener('abort', onAbort);
   try {
-    return await fetch(url, { ...opts, signal: controller.signal });
+    return await fetch(url, {
+      ...opts,
+      headers: {
+        'User-Agent': headers?.['User-Agent'] ?? getRandomUserAgent(),
+        ...opts.headers,
+        ...headers,
+      },
+      signal: controller.signal,
+    });
   } finally {
     clearTimeout(timer);
     externalSignal?.removeEventListener('abort', onAbort);
@@ -171,16 +179,19 @@ async function fetchOneMirror(
   encodedQuery: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  retryCount: number,
+  headers?: Record<string, string>,
 ): Promise<BookResult[]> {
   const url = `${mirror}/index.php?req=${encodedQuery}&open=0&res=25&view=simple&phrase=1&column=def`;
   const response = await fetchWithTimeout(
     url,
     {
       method: 'GET',
-      headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+      headers: { Accept: 'text/html' },
     },
-    timeoutMs,
+    timeoutMs * (1 + retryCount),
     signal,
+    { ...headers, 'User-Agent': headers?.['User-Agent'] ?? getRandomUserAgent() }
   );
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const html = await response.text();

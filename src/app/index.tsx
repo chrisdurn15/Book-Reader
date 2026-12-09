@@ -2952,14 +2952,6 @@ export default function ReaderScreen() {
       const { url, size } = await r.getUrl();
       if (!(r.anyHost ? /^https:\/\/[^\s]+$/i.test(url) : allowedUrl(url))) throw new Error('Unexpected download address.');
 
-      // Pre-flight check: Verify the file exists and has the correct format before starting the download.
-      const preflight = await fetchWithTimeout(url, 10000, getRandomUserAgent());
-      if (!preflight.ok) throw new Error('Pre-flight check failed (HTTP ' + preflight.status + ').');
-
-      const head = await preflight.text();
-      const okHead = r.format === 'epub' ? head.startsWith('UEsD') : head.startsWith('JVBER');
-      if (!okHead) throw new Error(r.format === 'epub' ? 'The site sent something that is not an EPUB.' : 'The site sent something that is not a PDF.');
-
       await FileSystem.makeDirectoryAsync(libDir, { intermediates: true });
       const id = String(Date.now());
       dest = libDir + id + ext;
@@ -2974,6 +2966,11 @@ export default function ReaderScreen() {
       if (!res || res.status !== 200) {
         throw new Error('The site did not send the file (error ' + (res ? res.status : '?') + ').');
       }
+
+      // Check the first bytes of the saved file: base64 of "%PDF" starts "JVBER", of a zip/EPUB "UEsD".
+      const head = await FileSystem.readAsStringAsync(dest, { encoding: 'base64', position: 0, length: 6 });
+      const okHead = r.format === 'epub' ? head.startsWith('UEsD') : head.startsWith('JVBER');
+      if (!okHead) throw new Error(r.format === 'epub' ? 'The site sent something that is not an EPUB.' : 'The site sent something that is not a PDF.');
 
       const src = SOURCES.find((x) => x.key === r.source);
       await saveLibrary([

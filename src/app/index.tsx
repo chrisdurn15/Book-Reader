@@ -2377,6 +2377,19 @@ const MODE_CHOICES: Array<{ key: ViewMode; label: string }> = [
   { key: 'pages', label: 'Pages' },
   { key: 'original', label: 'Original' },
 ];
+// Placeholder kept in state while a file is being extracted, so the UI stays in
+// the loading state instead of flashing the empty-state hint. Cleared on error.
+const LOADING_BOOK: Book = {
+  kind: 'pdf',
+  pages: [],
+  flat: [],
+  flatStart: [],
+  srcOf: [],
+  pageOfSrc: [],
+  toc: [],
+  links: [],
+  note: null,
+};
 
 function renderBlockPure(b: Block, f: number, theme: Theme, fontFamily: string) {
   if (b.kind === 'pb') {
@@ -2626,11 +2639,13 @@ export default function ReaderScreen() {
       // fall through to a normal read
     }
 
+    setBook({ ...LOADING_BOOK, kind: isEpub ? 'epub' : 'pdf' });
     setStatus('Reading file...');
     try {
       await sendToViewer(uri, isEpub ? 'extractEpub' : 'extract');
     } catch (e) {
       setStatus(null);
+      setBook(null);
       setError('Could not read that file. Try a different PDF or EPUB.');
     }
   }
@@ -2897,6 +2912,7 @@ export default function ReaderScreen() {
       totalSrcRef.current = pagesRef.current.length;
       const b = buildBook(pagesRef.current, outlineRef.current);
       if (b.pages.length === 0) {
+        setBook(null);
         setError('No text found. This may be a scanned PDF, which needs OCR.');
       } else {
         totalPagesRef.current = b.pages.length;
@@ -2905,6 +2921,7 @@ export default function ReaderScreen() {
         saveBookCache(b);
       }
     } catch (e) {
+      setBook(null);
       setError('Could not process this book: ' + String(e));
     }
     setStatus(null);
@@ -2915,6 +2932,7 @@ export default function ReaderScreen() {
       const st = epubRef.current;
       const b = buildEpubBook(st ? st.chunks : [], st ? st.toc : []);
       if (b.pages.length === 0) {
+        setBook(null);
         setError('No readable text was found in this EPUB. It may be copy-protected.');
       } else {
         totalPagesRef.current = b.pages.length;
@@ -2923,6 +2941,7 @@ export default function ReaderScreen() {
         saveBookCache(b);
       }
     } catch (e) {
+      setBook(null);
       setError('Could not process this book: ' + String(e));
     }
     epubRef.current = null;
@@ -2962,6 +2981,7 @@ export default function ReaderScreen() {
     } else if (msg.type === 'error') {
       setStatus(null);
       setDocLoading(false);
+      if (loadedUriRef.current !== curUriRef.current) setBook(null);
       setError('Extraction failed: ' + msg.message);
     }
   }
@@ -2998,7 +3018,7 @@ export default function ReaderScreen() {
 
   function chooseMode(m: ViewMode) {
     if (m === viewMode) return;
-    if (book) {
+    if (book && book.pages.length > 0) {
       if (viewMode === 'original') {
         const p = Math.min(book.pageOfSrc[currentSrcRef.current] ?? 0, book.pages.length - 1);
         currentPageRef.current = p;

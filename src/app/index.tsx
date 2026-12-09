@@ -15,6 +15,7 @@ import {
   useWindowDimensions,
   View,
   Linking,
+  Platform,
 } from 'react-native';
 import { getRandomUserAgent } from '../constants/network';
 import { Stack } from 'expo-router';
@@ -2364,11 +2365,32 @@ function fitFont(blocks: Block[], width: number, height: number, max: number, se
 // Reader themes and view modes
 // ---------------------------------------------------------------------------
 const THEMES = {
-  paper: { name: 'Paper', bg: '#FAF7F0', text: '#2B2B2B', muted: '#8A857A', bar: '#EFEADD' },
-  sepia: { name: 'Sepia', bg: '#F1E4C8', text: '#4A3B25', muted: '#8F7B5A', bar: '#E6D5B0' },
-  night: { name: 'Night', bg: '#16181D', text: '#C9CED6', muted: '#6B7280', bar: '#20232A' },
+  paper: { name: 'Light', bg: '#FAF7F0', text: '#2B2B2B', muted: '#8A857A', bar: '#EFEADD' },
+  sepia: { name: 'Beige', bg: '#F1E4C8', text: '#4A3B25', muted: '#8F7B5A', bar: '#E6D5B0' },
+  night: { name: 'Dark', bg: '#16181D', text: '#C9CED6', muted: '#6B7280', bar: '#20232A' },
 } as const;
 type ThemeKey = keyof typeof THEMES;
+
+// Reading fonts. iOS ships these typefaces; Android only has its own system families, so it gets its own list.
+type ReadingFont = { key: string; label: string; family: string; serif: boolean };
+const READING_FONTS: ReadingFont[] =
+  Platform.OS === 'android'
+    ? [
+        { key: 'serif', label: 'Noto Serif', family: 'serif', serif: true },
+        { key: 'sans', label: 'Roboto', family: 'sans-serif', serif: false },
+        { key: 'sans-light', label: 'Roboto Light', family: 'sans-serif-light', serif: false },
+        { key: 'sans-condensed', label: 'Roboto Condensed', family: 'sans-serif-condensed', serif: false },
+      ]
+    : [
+        { key: 'georgia', label: 'Georgia', family: 'Georgia', serif: true },
+        { key: 'iowan', label: 'Iowan Old Style', family: 'Iowan Old Style', serif: true },
+        { key: 'palatino', label: 'Palatino', family: 'Palatino', serif: true },
+        { key: 'baskerville', label: 'Baskerville', family: 'Baskerville', serif: true },
+        { key: 'times', label: 'Times New Roman', family: 'Times New Roman', serif: true },
+        { key: 'system', label: 'San Francisco', family: 'System', serif: false },
+        { key: 'avenir', label: 'Avenir Next', family: 'Avenir Next', serif: false },
+        { key: 'helvetica', label: 'Helvetica Neue', family: 'Helvetica Neue', serif: false },
+      ];
 type Theme = (typeof THEMES)[ThemeKey];
 
 type ViewMode = 'scroll' | 'pages' | 'original';
@@ -2497,9 +2519,12 @@ export default function ReaderScreen() {
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fontSize, setFontSize] = useState(17);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
   const [fitPage, setFitPage] = useState(true);
   const [themeKey, setThemeKey] = useState<ThemeKey>('paper');
-  const [serif, setSerif] = useState(true);
+  const [fontKey, setFontKey] = useState(READING_FONTS[0].key);
+  const [fontsOpen, setFontsOpen] = useState(false);
+  const [zlibOpen, setZlibOpen] = useState(false);
   const [barVisible, setBarVisible] = useState(true);
   const [curPage, setCurPage] = useState(0);
   const [curSrc, setCurSrc] = useState(0);
@@ -2531,7 +2556,9 @@ export default function ReaderScreen() {
   const libKeys = useMemo(() => new Set(library.map((b) => b.key)), [library]);
 
   const theme = THEMES[themeKey];
-  const fontFamily = serif ? 'Georgia' : 'System';
+  const readingFont = READING_FONTS.find((f) => f.key === fontKey) ?? READING_FONTS[0];
+  const fontFamily = readingFont.family;
+  const serif = readingFont.serif;
   const perView = twoUp ? 2 : 1;
   const origActive = viewMode === 'original' && !!book && book.kind === 'pdf' && !status;
   const showTopRow = barVisible || !book || viewMode === 'original';
@@ -3209,6 +3236,53 @@ export default function ReaderScreen() {
     );
   }
 
+  function wideButton(label: string, onPress: () => void, primary = false) {
+    return (
+      <Pressable
+        key={label}
+        onPress={onPress}
+        style={[
+          styles.openButton,
+          { marginBottom: 10, borderWidth: 1, borderColor: primary ? theme.text : theme.muted + '66' },
+          primary ? { backgroundColor: theme.text } : { backgroundColor: theme.bar },
+        ]}
+      >
+        <Text style={{ color: primary ? theme.bg : theme.text, fontWeight: '700', fontSize: 16 }}>{label}</Text>
+      </Pressable>
+    );
+  }
+
+  function disclosure(label: string, value: string, open: boolean, onPress: () => void) {
+    return (
+      <Pressable
+        onPress={onPress}
+        style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 14, borderRadius: 10, backgroundColor: theme.bar, borderWidth: 1, borderColor: theme.muted + '44' }}
+      >
+        <Text style={{ color: theme.text, fontSize: 15, fontWeight: '600' }}>{label}</Text>
+        <Text style={{ color: theme.muted, fontSize: 15 }}>{value + '  ' + (open ? '⌃' : '⌄')}</Text>
+      </Pressable>
+    );
+  }
+
+  function segmented<T extends string>(options: Array<{ key: T; label: string }>, value: T, onChange: (k: T) => void) {
+    return (
+      <View style={{ flexDirection: 'row', borderRadius: 10, padding: 3, backgroundColor: theme.bar, borderWidth: 1, borderColor: theme.muted + '44' }}>
+        {options.map((o) => {
+          const on = o.key === value;
+          return (
+            <Pressable
+              key={o.key}
+              onPress={() => onChange(o.key)}
+              style={{ flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: 8, backgroundColor: on ? theme.text : 'transparent' }}
+            >
+              <Text style={{ color: on ? theme.bg : theme.text, fontWeight: '600', fontSize: 14 }}>{o.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    );
+  }
+
   function chip(label: string, active: boolean, onPress: () => void) {
     return (
       <Pressable
@@ -3390,10 +3464,23 @@ export default function ReaderScreen() {
       )}
 
       {!panel && !status && !error && !book && (
-        <View style={styles.center}>
-          <Text style={[styles.hint, { color: theme.muted }]}>
-            Open the menu to open a PDF, browse your library, or find books to download.
-          </Text>
+        <View style={[styles.center, { alignItems: 'stretch', justifyContent: 'center', gap: 0 }]}>
+          <Text style={{ color: theme.text, fontSize: 30, fontWeight: '700', textAlign: 'center', marginBottom: 6 }}>Book Reader</Text>
+          <Text style={[styles.hint, { color: theme.muted, marginBottom: 28 }]}>Open a PDF or EPUB, or find a free book.</Text>
+          {wideButton('Open a file', pickPdf, true)}
+          {wideButton('Library', () => setPanel('library'))}
+          {wideButton('Find books', () => setPanel('search'))}
+          <Text style={[styles.sectionLabel, { color: theme.muted, marginTop: 28 }]}>RECENT</Text>
+          {library.length === 0 ? (
+            <Text style={{ color: theme.muted, fontSize: 15 }}>Books you open or download will appear here.</Text>
+          ) : (
+            library.slice(0, 3).map((b) => (
+              <Pressable key={b.id} onPress={() => openLibraryBook(b)} style={{ paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: theme.muted + '66' }}>
+                <Text numberOfLines={1} style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>{b.title}</Text>
+                {!!b.author && <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 13 }}>{b.author}</Text>}
+              </Pressable>
+            ))
+          )}
         </View>
       )}
 
@@ -3402,7 +3489,7 @@ export default function ReaderScreen() {
           ref={listRef}
           style={styles.list}
           data={book.flat}
-          extraData={fontSize + themeKey + serif}
+          extraData={fontSize + themeKey + fontKey}
           keyExtractor={(_, i) => String(i)}
           initialNumToRender={10}
           maxToRenderPerBatch={10}
@@ -3451,7 +3538,7 @@ export default function ReaderScreen() {
               horizontal
               pagingEnabled
               data={spreads}
-              extraData={fontSize + themeKey + serif + perView + listSize.h + fitPage}
+              extraData={fontSize + themeKey + fontKey + perView + listSize.h + fitPage}
               keyExtractor={(s) => String(s)}
               getItemLayout={(_, index) => ({ length: listSize.w, offset: listSize.w * index, index })}
               initialScrollIndex={Math.min(
@@ -3554,18 +3641,36 @@ export default function ReaderScreen() {
               autoCapitalize="none"
               style={[styles.input, { color: theme.text, borderColor: theme.muted + '99', backgroundColor: theme.bar }]}
             />
-            <Pressable onPress={runSearch} style={[styles.smallBtn, { backgroundColor: theme.text, borderColor: theme.text }]}>
+            <Pressable onPress={runSearch} style={[styles.smallBtn, { backgroundColor: theme.text, borderColor: theme.text, alignSelf: 'stretch', justifyContent: 'center', borderRadius: 10, paddingHorizontal: 16 }]}>
               <Text style={{ color: theme.bg, fontWeight: '700', fontSize: 14 }}>Search</Text>
             </Pressable>
           </View>
-          <View style={[styles.chipRow, { paddingHorizontal: 12, marginBottom: 6 }]}>
-            {SOURCES.map((src) =>
-              chip(src.label, enabled[src.key], () => setEnabled((e) => ({ ...e, [src.key]: !e[src.key] })))
-            )}
-          </View>
+          <Pressable
+            onPress={() => setSourcesOpen((o) => !o)}
+            style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginHorizontal: 12, marginBottom: 8, paddingVertical: 12, paddingHorizontal: 14, borderRadius: 10, backgroundColor: theme.bar, borderWidth: 1, borderColor: theme.muted + '44' }}
+          >
+            <Text style={{ color: theme.text, fontSize: 15, fontWeight: '600' }}>Sources</Text>
+            <Text style={{ color: theme.muted, fontSize: 15 }}>
+              {SOURCES.filter((x) => enabled[x.key]).length + ' of ' + SOURCES.length + ' on  ' + (sourcesOpen ? '⌃' : '⌄')}
+            </Text>
+          </Pressable>
+          {sourcesOpen && (
+            <View style={{ marginHorizontal: 12, marginBottom: 8, borderRadius: 10, borderWidth: 1, borderColor: theme.muted + '44', overflow: 'hidden' }}>
+              {SOURCES.map((src, i) => (
+                <Pressable
+                  key={src.key}
+                  onPress={() => setEnabled((e) => ({ ...e, [src.key]: !e[src.key] }))}
+                  style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 11, paddingHorizontal: 14, borderTopWidth: i ? StyleSheet.hairlineWidth : 0, borderColor: theme.muted + '55' }}
+                >
+                  <Text style={{ color: theme.text, fontSize: 15 }}>{src.label}</Text>
+                  <Text style={{ color: enabled[src.key] ? theme.text : theme.muted + '88', fontSize: 17, fontWeight: '700' }}>{enabled[src.key] ? '✓' : '○'}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
           {!searched && !searching && (
             <Text style={[styles.smallNote, { color: theme.muted, paddingHorizontal: 14, marginTop: 0, marginBottom: 6 }]}>
-              Free and public-domain sources only. Results are previews: use Preview to check the details, then Download.
+              Results are previews: tap Preview to check the details, then Download.
             </Text>
           )}
           {searching && (
@@ -3627,55 +3732,15 @@ export default function ReaderScreen() {
             ]}
           >
             <ScrollView contentContainerStyle={styles.drawerContent}>
-              <Text numberOfLines={2} style={[styles.drawerTitle, { color: theme.text, fontFamily }]}>
+              <Text numberOfLines={2} style={[styles.drawerTitle, { color: theme.text }]}>
                 {fileName ?? 'No book open'}
               </Text>
-              <Pressable onPress={pickPdf} style={[styles.openButton, { backgroundColor: theme.text }]}>
-                <Text style={{ color: theme.bg, fontWeight: '700', fontSize: 16 }}>Open book (PDF or EPUB)</Text>
-              </Pressable>
-              <View style={[styles.chipRow, { marginTop: 10 }]}>
-                {chip('Library', false, () => { closeMenu(); setPanel('library'); })}
-                {chip('Find books', false, () => { closeMenu(); setPanel('search'); })}
-              </View>
-
-              {/* === ZLIB UI === */}
-              <Text style={[styles.sectionLabel, { color: theme.muted }]}>Z-LIBRARY (OPTIONAL)</Text>
-              <Text style={[styles.smallNote, { color: theme.muted, marginTop: 0 }]}>
-                Paste the remix-userid and remix-userkey cookies from a signed-in Z-Library session. They are only kept in memory.
-              </Text>
-              <TextInput
-                value={zUserId}
-                onChangeText={setZUserId}
-                placeholder="remix-userid"
-                placeholderTextColor={theme.muted}
-                autoCorrect={false}
-                autoCapitalize="none"
-                style={[styles.input, { color: theme.text, borderColor: theme.muted + '99', backgroundColor: theme.bar, marginTop: 8 }]}
-              />
-              <TextInput
-                value={zUserKey}
-                onChangeText={setZUserKey}
-                placeholder="remix-userkey"
-                placeholderTextColor={theme.muted}
-                autoCorrect={false}
-                autoCapitalize="none"
-                style={[styles.input, { color: theme.text, borderColor: theme.muted + '99', backgroundColor: theme.bar, marginTop: 8 }]}
-              />
-              <Pressable
-                onPress={applyZlibAuth}
-                style={[styles.smallBtn, { marginTop: 10, alignSelf: 'flex-start', backgroundColor: theme.text, borderColor: theme.text }]}
-              >
-                <Text style={{ color: theme.bg, fontWeight: '700', fontSize: 14 }}>
-                  {zSaved ? 'Saved · update' : 'Save credentials'}
-                </Text>
-              </Pressable>
+              {wideButton('Open a file', pickPdf, true)}
+              {wideButton('Library', () => { closeMenu(); setPanel('library'); })}
+              {wideButton('Find books', () => { closeMenu(); setPanel('search'); })}
 
               <Text style={[styles.sectionLabel, { color: theme.muted }]}>VIEW</Text>
-              <View style={styles.chipRow}>
-                {MODE_CHOICES.filter((m) => !(m.key === 'original' && book && book.kind === 'epub')).map((m) =>
-                  chip(m.label, viewMode === m.key, () => chooseMode(m.key))
-                )}
-              </View>
+              {segmented(MODE_CHOICES.filter((m) => !(m.key === 'original' && book && book.kind === 'epub')), viewMode, chooseMode)}
               <View style={styles.switchRow}>
                 <Text style={{ color: theme.text, fontSize: 16 }}>Two pages at once</Text>
                 <Switch value={twoUp} onValueChange={setTwoUp} disabled={viewMode === 'scroll'} />
@@ -3687,12 +3752,26 @@ export default function ReaderScreen() {
               )}
 
               <Text style={[styles.sectionLabel, { color: theme.muted }]}>TEXT</Text>
-              <View style={styles.chipRow}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 10 }}>
                 {chip('A−', false, () => setFontSize((s) => Math.max(12, s - 1)))}
+                <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600', minWidth: 52, textAlign: 'center' }}>{fontSize + ' pt'}</Text>
                 {chip('A+', false, () => setFontSize((s) => Math.min(32, s + 1)))}
-                {chip('Serif', serif, () => setSerif(true))}
-                {chip('Sans', !serif, () => setSerif(false))}
               </View>
+              {disclosure('Font', readingFont.label, fontsOpen, () => setFontsOpen((o) => !o))}
+              {fontsOpen && (
+                <View style={{ marginTop: 6, borderRadius: 10, borderWidth: 1, borderColor: theme.muted + '44', overflow: 'hidden' }}>
+                  {READING_FONTS.map((f, i) => (
+                    <Pressable
+                      key={f.key}
+                      onPress={() => { setFontKey(f.key); setFontsOpen(false); }}
+                      style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 11, paddingHorizontal: 14, borderTopWidth: i ? StyleSheet.hairlineWidth : 0, borderColor: theme.muted + '55' }}
+                    >
+                      <Text style={{ color: theme.text, fontSize: 17, fontFamily: f.family }}>{f.label}</Text>
+                      {f.key === fontKey && <Text style={{ color: theme.text, fontSize: 17, fontWeight: '700' }}>✓</Text>}
+                    </Pressable>
+                  ))}
+                </View>
+              )}
               {viewMode === 'pages' && (
                 <View style={styles.switchRow}>
                   <Text style={{ color: theme.text, fontSize: 16, flex: 1, paddingRight: 12 }}>
@@ -3708,15 +3787,50 @@ export default function ReaderScreen() {
               )}
 
               <Text style={[styles.sectionLabel, { color: theme.muted }]}>THEME</Text>
-              <View style={styles.chipRow}>
-                {(Object.keys(THEMES) as ThemeKey[]).map((k) => chip(THEMES[k].name, themeKey === k, () => setThemeKey(k)))}
-              </View>
+              {segmented((Object.keys(THEMES) as ThemeKey[]).map((k) => ({ key: k, label: THEMES[k].name })), themeKey, setThemeKey)}
 
               {book && book.toc.length > 0 && (
                 <>
                   <Text style={[styles.sectionLabel, { color: theme.muted }]}>CONTENTS</Text>
                   {renderTocRows()}
                 </>
+              )}
+
+              {/* === ZLIB UI === kept out of the way at the bottom of the menu */}
+              <Text style={[styles.sectionLabel, { color: theme.muted }]}>MORE</Text>
+              {disclosure('Z-Library account', zSaved ? 'Saved' : 'Not set', zlibOpen, () => setZlibOpen((o) => !o))}
+              {zlibOpen && (
+                <View style={{ marginTop: 8 }}>
+                  <Text style={[styles.smallNote, { color: theme.muted, marginTop: 0 }]}>
+                    Paste the remix-userid and remix-userkey cookies from a signed-in Z-Library session. They are only kept in memory.
+                  </Text>
+                  <TextInput
+                    value={zUserId}
+                    onChangeText={setZUserId}
+                    placeholder="remix-userid"
+                    placeholderTextColor={theme.muted}
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    style={[styles.input, { color: theme.text, borderColor: theme.muted + '99', backgroundColor: theme.bar, marginTop: 8 }]}
+                  />
+                  <TextInput
+                    value={zUserKey}
+                    onChangeText={setZUserKey}
+                    placeholder="remix-userkey"
+                    placeholderTextColor={theme.muted}
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    style={[styles.input, { color: theme.text, borderColor: theme.muted + '99', backgroundColor: theme.bar, marginTop: 8 }]}
+                  />
+                  <Pressable
+                    onPress={applyZlibAuth}
+                    style={[styles.smallBtn, { marginTop: 10, alignSelf: 'flex-start', backgroundColor: theme.text, borderColor: theme.text }]}
+                  >
+                    <Text style={{ color: theme.bg, fontWeight: '700', fontSize: 14 }}>
+                      {zSaved ? 'Saved · update' : 'Save credentials'}
+                    </Text>
+                  </Pressable>
+                </View>
               )}
             </ScrollView>
           </Animated.View>

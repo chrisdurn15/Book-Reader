@@ -2836,19 +2836,6 @@ export default function ReaderScreen() {
       const msg = e instanceof Error ? e.message : String(e);
       setDl((d) => ({ ...d, [r.key]: { pct: 0, error: msg } }));
     }
- } }));
-    } catch (e) {
-      if (dest) {
-        try {
-          await FileSystem.deleteAsync(dest, { idempotent: true });
-        } catch (e2) {
-          // nothing to clean up
-        }
-      }
-      const msg = e instanceof Error ? e.message : String(e);
-      setDl((d) => ({ ...d, [r.key]: { pct: 0, error: msg } }));
-    }
-  }
 
   function finishBook() {
     try {

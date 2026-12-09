@@ -2553,6 +2553,12 @@ export default function ReaderScreen() {
   const [dl, setDl] = useState<Record<string, { pct: number; error?: string }>>({});
   const libRef = useRef<LibBook[]>([]);
   const libDir = (FileSystem.documentDirectory ?? '') + 'library/';
+  // Saved reading positions, keyed by the book's file name (the folder path can change between app updates).
+  type Bookmark = { page: number; src: number; at: number };
+  const bookmarksFile = (FileSystem.documentDirectory ?? '') + 'bookmarks.json';
+  const [bookmarks, setBookmarks] = useState<Record<string, Bookmark>>({});
+  const bookmarksRef = useRef<Record<string, Bookmark>>({});
+  const bookmarkKey = (uri: string) => uri.split('/').pop() || uri;
   const libKeys = useMemo(() => new Set(library.map((b) => b.key)), [library]);
 
   const theme = THEMES[themeKey];
@@ -2632,6 +2638,7 @@ export default function ReaderScreen() {
   }
 
   async function startReading(uri: string, title: string) {
+    if (curUriRef.current && curUriRef.current !== uri) saveBookmark();
     const isEpub = /\.epub$/i.test(uri);
     setError(null);
     setFileName(title);
@@ -2641,6 +2648,13 @@ export default function ReaderScreen() {
     setCurSrc(0);
     currentPageRef.current = 0;
     currentSrcRef.current = 0;
+    const bm = bookmarksRef.current[bookmarkKey(uri)];
+    if (bm) {
+      currentPageRef.current = bm.page;
+      currentSrcRef.current = bm.src;
+      setCurPage(bm.page);
+      setCurSrc(bm.src);
+    }
     pagesRef.current = [];
     outlineRef.current = [];
     totalSrcRef.current = 0;
@@ -2722,7 +2736,45 @@ export default function ReaderScreen() {
 
   useEffect(() => {
     loadLibrary();
+    FileSystem.readAsStringAsync(bookmarksFile)
+      .then((t) => {
+        const saved = JSON.parse(t);
+        if (saved && typeof saved === 'object') {
+          bookmarksRef.current = saved;
+          setBookmarks(saved);
+        }
+      })
+      .catch(() => {
+        // no bookmarks yet
+      });
   }, []);
+
+  // Remember where the open book is, so it reopens at the same page.
+  function saveBookmark() {
+    const uri = curUriRef.current;
+    if (!uri || !book || book.pages.length === 0) return;
+    const next = {
+      ...bookmarksRef.current,
+      [bookmarkKey(uri)]: { page: currentPageRef.current, src: currentSrcRef.current, at: Date.now() },
+    };
+    bookmarksRef.current = next;
+    setBookmarks(next);
+    FileSystem.writeAsStringAsync(bookmarksFile, JSON.stringify(next)).catch(() => {});
+  }
+
+  // Close the current book (saving its page) and go back to the start screen.
+  function goHome() {
+    saveBookmark();
+    closeMenu();
+    setPanel(null);
+    setBook(null);
+    setFileName(null);
+    setStatus(null);
+    setError(null);
+    setDocLoading(false);
+    curUriRef.current = '';
+    loadedUriRef.current = '';
+  }
 
   async function pickPdf() {
     setError(null);
@@ -3474,12 +3526,20 @@ export default function ReaderScreen() {
           {library.length === 0 ? (
             <Text style={{ color: theme.muted, fontSize: 15 }}>Books you open or download will appear here.</Text>
           ) : (
-            library.slice(0, 3).map((b) => (
-              <Pressable key={b.id} onPress={() => openLibraryBook(b)} style={{ paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: theme.muted + '66' }}>
-                <Text numberOfLines={1} style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>{b.title}</Text>
-                {!!b.author && <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 13 }}>{b.author}</Text>}
-              </Pressable>
-            ))
+            library
+              .slice()
+              .sort((a, b) => (bookmarks[b.file]?.at ?? b.added) - (bookmarks[a.file]?.at ?? a.added))
+              .slice(0, 3)
+              .map((b) => {
+                const bm = bookmarks[b.file];
+                const sub = [b.author, bm ? 'Continue at page ' + (bm.page + 1) : ''].filter(Boolean).join(' · ');
+                return (
+                  <Pressable key={b.id} onPress={() => openLibraryBook(b)} style={{ paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: theme.muted + '66' }}>
+                    <Text numberOfLines={1} style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>{b.title}</Text>
+                    {!!sub && <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 13 }}>{sub}</Text>}
+                  </Pressable>
+                );
+              })
           )}
         </View>
       )}
@@ -3735,9 +3795,6 @@ export default function ReaderScreen() {
               <Text numberOfLines={2} style={[styles.drawerTitle, { color: theme.text }]}>
                 {fileName ?? 'No book open'}
               </Text>
-              {wideButton('Open a file', pickPdf, true)}
-              {wideButton('Library', () => { closeMenu(); setPanel('library'); })}
-              {wideButton('Find books', () => { closeMenu(); setPanel('search'); })}
 
               <Text style={[styles.sectionLabel, { color: theme.muted }]}>VIEW</Text>
               {segmented(MODE_CHOICES.filter((m) => !(m.key === 'original' && book && book.kind === 'epub')), viewMode, chooseMode)}
@@ -3795,6 +3852,18 @@ export default function ReaderScreen() {
                   {renderTocRows()}
                 </>
               )}
+
+              <View style={{ marginTop: 28 }}>
+                {!!fileName && wideButton('Home', goHome, true)}
+                {!!fileName && (
+                  <Text style={[styles.smallNote, { color: theme.muted, marginTop: -4, marginBottom: 12, textAlign: 'center' }]}>
+                    Closes this book. Your page is saved.
+                  </Text>
+                )}
+                {wideButton('Open a file', pickPdf, !fileName)}
+                {wideButton('Library', () => { closeMenu(); setPanel('library'); })}
+                {wideButton('Find books', () => { closeMenu(); setPanel('search'); })}
+              </View>
 
               {/* === ZLIB UI === kept out of the way at the bottom of the menu */}
               <Text style={[styles.sectionLabel, { color: theme.muted }]}>MORE</Text>

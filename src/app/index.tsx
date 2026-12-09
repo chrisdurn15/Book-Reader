@@ -2507,6 +2507,10 @@ export default function ReaderScreen() {
   const totalSrcRef = useRef(0);
   const totalPagesRef = useRef(0);
   const currentPageRef = useRef(0);
+  // The scroll view starts drawing at anchorPage (so a saved page opens instantly, with no scrolling),
+  // minus `prepended` earlier blocks that get added as the reader scrolls back up.
+  const [anchorPage, setAnchorPage] = useState(0);
+  const [prepended, setPrepended] = useState(0);
   const currentSrcRef = useRef(0);
   const curUriRef = useRef('');
   const loadedUriRef = useRef('');
@@ -2568,6 +2572,15 @@ export default function ReaderScreen() {
   const perView = twoUp ? 2 : 1;
   const origActive = viewMode === 'original' && !!book && book.kind === 'pdf' && !status;
   const showTopRow = barVisible || !book || viewMode === 'original';
+  const anchorIdx =
+    book && book.pages.length > 0 ? book.flatStart[Math.min(anchorPage, book.pages.length - 1)] ?? 0 : 0;
+  const listStart = Math.max(0, anchorIdx - prepended);
+  const listData = useMemo(() => (book ? book.flat.slice(listStart) : []), [book, listStart]);
+  function jumpScrollTo(page: number) {
+    setAnchorPage(page);
+    setPrepended(0);
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }
   const drawerW = Math.min(380, winW * 0.86);
 
   const onViewable = useRef(
@@ -2581,14 +2594,6 @@ export default function ReaderScreen() {
   ).current;
   const viewConfig = useRef({ itemVisiblePercentThreshold: 10 }).current;
 
-  useEffect(() => {
-    if (viewMode !== 'scroll' || !book) return;
-    const t = setTimeout(() => {
-      const idx = book.flatStart[currentPageRef.current] ?? 0;
-      if (idx > 0) listRef.current?.scrollToIndex({ index: idx, animated: false });
-    }, 120);
-    return () => clearTimeout(t);
-  }, [viewMode, book]);
 
   useEffect(() => {
     if (!book) return;
@@ -2655,6 +2660,8 @@ export default function ReaderScreen() {
       setCurPage(bm.page);
       setCurSrc(bm.src);
     }
+    setAnchorPage(bm ? bm.page : 0);
+    setPrepended(0);
     pagesRef.current = [];
     outlineRef.current = [];
     totalSrcRef.current = 0;
@@ -3072,8 +3079,7 @@ export default function ReaderScreen() {
     currentPageRef.current = page;
     setCurPage(page);
     if (viewMode === 'scroll') {
-      const index = book.flatStart[page] ?? 0;
-      listRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0 });
+      jumpScrollTo(page);
     } else {
       spreadRef.current?.scrollToIndex({ index: Math.floor(page / perView), animated: false });
     }
@@ -3108,6 +3114,10 @@ export default function ReaderScreen() {
         currentSrcRef.current = s;
         setCurSrc(s);
       }
+    }
+    if (m === 'scroll') {
+      setAnchorPage(currentPageRef.current);
+      setPrepended(0);
     }
     setViewMode(m);
     closeMenu();
@@ -3548,14 +3558,21 @@ export default function ReaderScreen() {
         <FlatList
           ref={listRef}
           style={styles.list}
-          data={book.flat}
+          data={listData}
           extraData={fontSize + themeKey + fontKey}
-          keyExtractor={(_, i) => String(i)}
-          initialNumToRender={10}
-          maxToRenderPerBatch={10}
-          windowSize={5}
+          keyExtractor={(_, i) => String(listStart + i)}
+          initialNumToRender={12}
+          maxToRenderPerBatch={20}
+          windowSize={11}
           removeClippedSubviews
-          updateCellsBatchingPeriod={50}
+          updateCellsBatchingPeriod={30}
+          // Add earlier blocks above while keeping the visible text where it is.
+          maintainVisibleContentPosition={listStart > 0 ? { minIndexForVisible: 0 } : undefined}
+          // (web has no maintainVisibleContentPosition, so it would keep prepending from the top)
+          onStartReached={Platform.OS === 'web' ? undefined : () => {
+            if (listStart > 0) setPrepended((n) => n + 150);
+          }}
+          onStartReachedThreshold={1.5}
           contentContainerStyle={styles.page}
           onViewableItemsChanged={onViewable}
           viewabilityConfig={viewConfig}
@@ -3566,7 +3583,7 @@ export default function ReaderScreen() {
             }, 150);
           }}
           ListHeaderComponent={
-            <View>
+            listStart > 0 ? undefined : <View>
               {fileName && <Text style={[styles.title, { color: theme.text, fontFamily }]}>{fileName}</Text>}
               {book.note && <Text style={[styles.note, { color: theme.muted }]}>{book.note}</Text>}
               {book.toc.length > 0 && (
@@ -3795,6 +3812,12 @@ export default function ReaderScreen() {
               <Text numberOfLines={2} style={[styles.drawerTitle, { color: theme.text }]}>
                 {fileName ?? 'No book open'}
               </Text>
+              {!!fileName && wideButton('Home', goHome, true)}
+              {!!fileName && (
+                <Text style={[styles.smallNote, { color: theme.muted, marginTop: -4, textAlign: 'center' }]}>
+                  Closes this book. Your page is saved.
+                </Text>
+              )}
 
               <Text style={[styles.sectionLabel, { color: theme.muted }]}>VIEW</Text>
               {segmented(MODE_CHOICES.filter((m) => !(m.key === 'original' && book && book.kind === 'epub')), viewMode, chooseMode)}
@@ -3854,12 +3877,6 @@ export default function ReaderScreen() {
               )}
 
               <View style={{ marginTop: 28 }}>
-                {!!fileName && wideButton('Home', goHome, true)}
-                {!!fileName && (
-                  <Text style={[styles.smallNote, { color: theme.muted, marginTop: -4, marginBottom: 12, textAlign: 'center' }]}>
-                    Closes this book. Your page is saved.
-                  </Text>
-                )}
                 {wideButton('Open a file', pickPdf, !fileName)}
                 {wideButton('Library', () => { closeMenu(); setPanel('library'); })}
                 {wideButton('Find books', () => { closeMenu(); setPanel('search'); })}

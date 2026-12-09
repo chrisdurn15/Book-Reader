@@ -22,7 +22,7 @@ import { Stack } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
-import { LIBGEN_MIRRORS, ANNAS_MIRRORS, MirrorConfig, ZLIBRARY_MIRRORS } from '../constants/mirrors';
+import { LIBGEN_MIRRORS, ANNA_MIRRORS, ZLIBRARY_MIRRORS, MirrorEntry } from '../constants/mirrors';
 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -1760,10 +1760,10 @@ async function checkMirrorHealth(base: string): Promise<boolean> {
   }
 }
 
-async function getHealthyMirror(mirrors: string[]): Promise<string | null> {
+async function getHealthyMirror(mirrors: MirrorEntry[]): Promise<string | null> {
   for (const base of mirrors) {
-    if (await checkMirrorHealth(base)) {
-      return base;
+    if (await checkMirrorHealth(base.url)) {
+      return base.url;
     }
   }
   return null;
@@ -1887,14 +1887,14 @@ async function searchAnnas(
     annasResolverRef.current = resolve;
 
     const tryMirrors = async (index: number): Promise<void> => {
-      if (index >= ANNAS_MIRRORS.length) {
+      if (index >= ANNA_MIRRORS.length) {
         annasResolverRef.current = null;
         setScraperUrl(null);
         resolve([]);
         return;
       }
 
-      const base = ANNAS_MIRRORS[index];
+      const base = ANNA_MIRRORS[index];
       const searchUrl = `${base}/search?q=${encodeURIComponent(text)}`;
       setScraperUrl(searchUrl);
 

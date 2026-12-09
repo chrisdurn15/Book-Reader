@@ -1,11 +1,8 @@
 import { BookResult, SearchOptions } from '../types';
 import { getRandomUserAgent } from '../../../constants/network';
+import { ANNA_MIRRORS } from '../../../constants/mirrors';
 
-const MIRRORS = [
-  'https://annas-archive.org',
-  'https://annas-archive.gl',
-  'https://annas-archive.li',
-];
+const MIRRORS = ANNA_MIRRORS.map((m) => m.url);
 
 async function fetchWithTimeout(
   url: string,

@@ -1,7 +1,8 @@
 import { BookResult, SearchOptions } from '../types';
 import { getRandomUserAgent } from '../../../constants/network';
+import { LIBGEN_MIRRORS } from '../../../constants/mirrors';
 
-const MIRRORS = ['https://libgen.li', 'https://libgen.vg'];
+const MIRRORS = LIBGEN_MIRRORS.map((m) => m.url);
 
 
 const FAILURE_COOLDOWN_MS = 60_000;

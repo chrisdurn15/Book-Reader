@@ -2906,6 +2906,7 @@ export default function ReaderScreen() {
       const msg = e instanceof Error ? e.message : String(e);
       setDl((d) => ({ ...d, [r.key]: { pct: 0, error: msg } }));
     }
+  }
 
   function finishBook() {
     try {
@@ -3723,6 +3724,4 @@ export default function ReaderScreen() {
       )}
     </View>
   );
-}
-
 }

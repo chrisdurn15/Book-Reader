@@ -1,5 +1,5 @@
 import { BookResult, SearchOptions } from '../types';
-import { getRandomUserAgent } from '../../constants/network';
+import { getRandomUserAgent } from '../../../constants/network';
 
 const MIRRORS = [
   'https://annas-archive.org',

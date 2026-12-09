@@ -1712,6 +1712,7 @@ async function getHealthyMirror(mirrors: string[]): Promise<string | null> {
     }
   }
   return null;
+}
 
 async function findLiveLibgenMirror(): Promise<string | null> {
   if (cachedLibgenMirror && Date.now() - cachedLibgenMirror.at < 5 * 60 * 1000) {

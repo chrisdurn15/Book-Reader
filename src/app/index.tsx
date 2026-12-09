@@ -16,12 +16,66 @@ import {
   View,
   Linking,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getRandomUserAgent } from '../constants/network';
 import { Stack } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
-import { LIBGEN_MIRRORS, ANNAS_MIRRORS, MIRROR_CONFIG, ZLIBRARY_MIRRORS } from '../constants/mirrors';
+import { LIBGEN_MIRRORS, ANNAS_MIRRORS, MirrorConfig, ZLIBRARY_MIRRORS } from '../constants/mirrors';
+
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+const styles = StyleSheet.create({
+  screen: { flex: 1 },
+  fill: { flex: 1 },
+  topRow: { height: 40, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, gap: 12 },
+  menuButton: { width: 26, height: 26, justifyContent: 'center', gap: 5 },
+  menuLine: { height: 2.5, borderRadius: 2, width: 24 },
+  topTitle: { flex: 1, fontSize: 13, textAlign: 'center' },
+  topCounter: { minWidth: 56, fontSize: 13, textAlign: 'right' },
+  hiddenWrap: { position: 'absolute', top: 0, left: 0, width: 50, height: 50, opacity: 0, overflow: 'hidden' },
+  viewerFull: { flex: 1 },
+  hiddenWeb: { width: 50, height: 50 },
+  webFull: { flex: 1, backgroundColor: 'transparent' },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 12 },
+  hint: { fontSize: 16, textAlign: 'center', lineHeight: 22 },
+  list: { flex: 1 },
+  page: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 90, width: '100%', maxWidth: 680, alignSelf: 'center' },
+  title: { fontSize: 28, fontWeight: '700', lineHeight: 34, marginBottom: 20 },
+  note: { fontSize: 14, lineHeight: 20, marginBottom: 20 },
+  toc: { marginBottom: 36 },
+  tocHeading: { fontSize: 22, fontWeight: '700', marginBottom: 8 },
+  tocRow: { paddingVertical: 11, borderBottomWidth: StyleSheet.hairlineWidth },
+  pb: { flexDirection: 'row', alignItems: 'center' },
+  pbLine: { flex: 1, height: StyleSheet.hairlineWidth },
+  pbText: { fontSize: 13, marginHorizontal: 12 },
+  cell: { flex: 1 },
+  cellScroll: { flex: 1 },
+  cellLabel: { textAlign: 'center', fontSize: 13, paddingVertical: 8 },
+  progressTrack: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 3 },
+  progressFill: { height: 3 },
+  drawer: { position: 'absolute', top: 0, bottom: 0, left: 0 },
+  drawerContent: { padding: 20, paddingBottom: 60 },
+  drawerTitle: { fontSize: 22, fontWeight: '700', lineHeight: 28, marginBottom: 14 },
+  openButton: { alignItems: 'center', paddingVertical: 13, borderRadius: 12, marginBottom: 6 },
+  sectionLabel: { fontSize: 12, fontWeight: '700', letterSpacing: 1, marginTop: 24, marginBottom: 10 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, borderWidth: 1 },
+  switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 14 },
+  smallNote: { fontSize: 13, lineHeight: 18, marginTop: 8 },
+  panel: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  panelHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingVertical: 12 },
+  panelBack: { fontSize: 16, fontWeight: '600' },
+  panelTitle: { fontSize: 18, fontWeight: '700' },
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, marginBottom: 10 },
+  input: { flex: 1, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, fontSize: 16 },
+  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 12, marginBottom: 12 },
+  cardTop: { flexDirection: 'row', gap: 12 },
+  cover: { width: 64, height: 92, borderRadius: 4 },
+  preview: { marginTop: 10 },
+  cardButtons: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  smallBtn: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 18, borderWidth: 1 },
+});
 
 const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
 
@@ -3651,54 +3705,4 @@ export default function ReaderScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  screen: { flex: 1 },
-  fill: { flex: 1 },
-  topRow: { height: 40, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, gap: 12 },
-  menuButton: { width: 26, height: 26, justifyContent: 'center', gap: 5 },
-  menuLine: { height: 2.5, borderRadius: 2, width: 24 },
-  topTitle: { flex: 1, fontSize: 13, textAlign: 'center' },
-  topCounter: { minWidth: 56, fontSize: 13, textAlign: 'right' },
-  hiddenWrap: { position: 'absolute', top: 0, left: 0, width: 50, height: 50, opacity: 0, overflow: 'hidden' },
-  viewerFull: { flex: 1 },
-  hiddenWeb: { width: 50, height: 50 },
-  webFull: { flex: 1, backgroundColor: 'transparent' },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 12 },
-  hint: { fontSize: 16, textAlign: 'center', lineHeight: 22 },
-  list: { flex: 1 },
-  page: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 90, width: '100%', maxWidth: 680, alignSelf: 'center' },
-  title: { fontSize: 28, fontWeight: '700', lineHeight: 34, marginBottom: 20 },
-  note: { fontSize: 14, lineHeight: 20, marginBottom: 20 },
-  toc: { marginBottom: 36 },
-  tocHeading: { fontSize: 22, fontWeight: '700', marginBottom: 8 },
-  tocRow: { paddingVertical: 11, borderBottomWidth: StyleSheet.hairlineWidth },
-  pb: { flexDirection: 'row', alignItems: 'center' },
-  pbLine: { flex: 1, height: StyleSheet.hairlineWidth },
-  pbText: { fontSize: 13, marginHorizontal: 12 },
-  cell: { flex: 1 },
-  cellScroll: { flex: 1 },
-  cellLabel: { textAlign: 'center', fontSize: 13, paddingVertical: 8 },
-  progressTrack: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 3 },
-  progressFill: { height: 3 },
-  drawer: { position: 'absolute', top: 0, bottom: 0, left: 0 },
-  drawerContent: { padding: 20, paddingBottom: 60 },
-  drawerTitle: { fontSize: 22, fontWeight: '700', lineHeight: 28, marginBottom: 14 },
-  openButton: { alignItems: 'center', paddingVertical: 13, borderRadius: 12, marginBottom: 6 },
-  sectionLabel: { fontSize: 12, fontWeight: '700', letterSpacing: 1, marginTop: 24, marginBottom: 10 },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, borderWidth: 1 },
-  switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 14 },
-  smallNote: { fontSize: 13, lineHeight: 18, marginTop: 8 },
-  panel: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
-  panelHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingVertical: 12 },
-  panelBack: { fontSize: 16, fontWeight: '600' },
-  panelTitle: { fontSize: 18, fontWeight: '700' },
-  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, marginBottom: 10 },
-  input: { flex: 1, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, fontSize: 16 },
-  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 12, marginBottom: 12 },
-  cardTop: { flexDirection: 'row', gap: 12 },
-  cover: { width: 64, height: 92, borderRadius: 4 },
-  preview: { marginTop: 10 },
-  cardButtons: { flexDirection: 'row', gap: 10, marginTop: 12 },
-  smallBtn: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 18, borderWidth: 1 },
-});
+}

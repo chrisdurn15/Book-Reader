@@ -178,8 +178,8 @@ async function fetchOneMirror(
   mirror: string,
   encodedQuery: string,
   timeoutMs: number,
-  signal?: AbortSignal,
   retryCount: number,
+  signal?: AbortSignal,
   headers?: Record<string, string>,
 ): Promise<BookResult[]> {
   const url = `${mirror}/index.php?req=${encodedQuery}&open=0&res=25&view=simple&phrase=1&column=def`;
@@ -216,7 +216,7 @@ export async function searchLibGen(
   const outcomes = await Promise.all(
     candidates.map(async (mirror) => {
       try {
-        const results = await fetchOneMirror(mirror, encoded, timeoutMs, signal);
+        const results = await fetchOneMirror(mirror, encoded, timeoutMs, 0, signal);
         markUp(mirror);
         return { mirror, results };
       } catch (err) {

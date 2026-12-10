@@ -69,11 +69,11 @@ export default function VideosScreen() {
   const player = useVideoPlayer(null);
   // Set when a new video should start as soon as it has loaded; a play() sent while it is
   // still loading can be dropped.
-  const wantPlay = useRef(false);
+  const [wantPlay, setWantPlay] = useState(false);
 
   useEventListener(player, 'statusChange', ({ status }) => {
-    if (status === 'readyToPlay' && wantPlay.current) {
-      wantPlay.current = false;
+    if (status === 'readyToPlay' && wantPlay) {
+      setWantPlay(false);
       player.play();
     }
   });
@@ -99,7 +99,7 @@ export default function VideosScreen() {
     const index = playlist.index + 1;
     const next = playlist.tracks[index];
     setPlaylist({ tracks: playlist.tracks, index });
-    wantPlay.current = true;
+    setWantPlay(true);
     if (Platform.OS === 'android') {
       player.replace(next.uri, true);
       player.play();
@@ -186,7 +186,7 @@ export default function VideosScreen() {
 
   async function play(tracks: Track[], index: number) {
     setPlaylist({ tracks, index });
-    wantPlay.current = true;
+    setWantPlay(true);
     try {
       await player.replaceAsync(tracks[index].uri);
       player.play();
@@ -220,7 +220,7 @@ export default function VideosScreen() {
   }
 
   function stopPlaying() {
-    wantPlay.current = false;
+    setWantPlay(false);
     player.pause();
     setPlaylist(null);
   }

@@ -81,8 +81,9 @@ async function getJson(url: string, ms = 20000): Promise<any> {
 }
 
 function cleanQuery(q: string): string {
-  // Keep letters, digits and spaces; Lucene operators in user text break the query.
-  return q.replace(/[^\p{L}\p{N}\s'-]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  // Remove the characters that have a meaning in Internet Archive's search syntax. A plain character
+  // list on purpose: Unicode classes such as \p{L} are not handled the same by every JS engine.
+  return q.replace(/[+\-&|!(){}[\]^"~*?:\\/]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 export async function searchVideos(query: string, kind: VideoKind, page = 1): Promise<{ results: VideoResult[]; total: number }> {

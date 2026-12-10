@@ -1874,6 +1874,10 @@ async function searchZlibrary(q: string): Promise<SearchResult[]> {
 }
 // === ANNAS ===
 // === ANNAS ===
+import { isChallengePage } from '@/services/annas-archive/mirror-engine';
+import { CookieJar } from '@/services/annas-archive/cookie-jar';
+import { parseAnnasHtml, type SearchResult as AnnasSearchResult } from '@/services/annas-archive/annas-search-service';
+
 async function searchAnnas(
   q: string,
   setScraperUrl: (url: string | null) => void,
@@ -1883,32 +1887,144 @@ async function searchAnnas(
   if (!words.length) return [];
   const text = words.join(' ');
 
-  return new Promise((resolve) => {
-    annasResolverRef.current = resolve;
+  const jar = new CookieJar();
+  const best = await findAnnasMirror(ANNA_MIRRORS);
+  if (!best) {
+    setScraperUrl(null);
+    annasResolverRef.current = null;
+    return [];
+  }
 
-    const tryMirrors = async (index: number): Promise<void> => {
-      if (index >= ANNA_MIRRORS.length) {
-        annasResolverRef.current = null;
-        setScraperUrl(null);
-        resolve([]);
-        return;
-      }
+  const uri = `${best.url}/search?q=${encodeURIComponent(text)}&display=table`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20_000);
 
-      const base = ANNA_MIRRORS[index];
-      const searchUrl = `${base}/search?q=${encodeURIComponent(text)}`;
-      setScraperUrl(searchUrl);
+  try {
+    // First request captures the Cloudflare challenge cookies so we can replay them.
+    const first = await fetch(uri, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; BookReader/1.0)',
+        Accept: 'text/html',
+      },
+      signal: controller.signal,
+    });
+    const firstBody = await first.text();
+    jar.captureFromDocument(best.url, firstBody);
 
-      // Wait 20 seconds for results from the WebView
-      setTimeout(() => {
-        if (annasResolverRef.current === resolve) {
-          // No results received yet, try next mirror in the list
-          tryMirrors(index + 1);
+    const parsed = parseAnnasHtml(firstBody, best.url);
+    if (parsed.length > 0) {
+      const results = convertAnnasResults(parsed, best.url);
+      annasResolverRef.current = () => results;
+      return results;
+    }
+
+    // Challenge page — try the next mirror.
+    setScraperUrl(null);
+    const next = await findAnnasMirror(ANNA_MIRRORS);
+    if (next && next.url !== best.url) {
+      const nextUri = `${next.url}/search?q=${encodeURIComponent(text)}&display=table`;
+      const controller2 = new AbortController();
+      const timeout2 = setTimeout(() => controller2.abort(), 20_000);
+      try {
+        const second = await fetch(nextUri, {
+          method: 'GET',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; BookReader/1.0)',
+            Accept: 'text/html',
+            Cookie: jar.toHeader(next.url) ?? '',
+          },
+          signal: controller2.signal,
+        });
+        const secondBody = await second.text();
+        const secondParsed = parseAnnasHtml(secondBody, next.url);
+        if (secondParsed.length > 0) {
+          const results = convertAnnasResults(secondParsed, next.url);
+          annasResolverRef.current = () => results;
+          return results;
         }
-      }, 20000);
-    };
+      } finally {
+        clearTimeout(timeout2);
+        controller2.abort();
+      }
+    }
 
-    tryMirrors(0);
-  });
+    annasResolverRef.current = null;
+    setScraperUrl(null);
+    return [];
+  } catch (e) {
+    annasResolverRef.current = null;
+    setScraperUrl(null);
+    return [];
+  }
+}
+
+const isChallenge = (text: string): boolean => {
+  return text.includes('Checking your browser') || isChallengePage(text);
+};
+
+async function convertAnnasResults(
+  parsed: AnnasSearchResult[],
+  baseUrl: string
+): Promise<SearchResult[]> {
+  const results: SearchResult[] = [];
+  const seen = new Set<string>();
+  for (const item of parsed) {
+    const id = item.id;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    results.push({
+      key: `annas:${id}`,
+      source: 'annas',
+      format: 'epub',
+      title: item.title,
+      author: item.author,
+      year: item.year ? String(item.year) : '',
+      description: item.description,
+      cover: null,
+      pages: null,
+      size: item.size ?? null,
+      detail: [`Anna's Archive: ${item.title}`],
+      getUrl: async () => {
+        try {
+          const detailUrl = `${baseUrl}/books/${id}`;
+          const r = await fetchWithTimeout(detailUrl, 8000);
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return { url: detailUrl, size: item.size ?? null };
+        } catch {
+          return { url: `${baseUrl}/download/${id}`, size: item.size ?? null };
+        }
+      },
+    });
+  }
+  return results;
+}
+
+async function findAnnasMirror(entries: typeof ANNA_MIRRORS): Promise<MirrorEntry | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15_000);
+  let lastErr: unknown = null;
+  for (const entry of entries) {
+    try {
+      const res = await fetch(`${entry.url}/search?q=__ping__&display=table`, {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; BookReader/1.0)',
+          Accept: 'text/html',
+        },
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      if (isChallenge(text)) continue;
+      clearTimeout(timeout);
+      return entry;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  clearTimeout(timeout);
+  return null;
 }
 async function searchSource(
   src: SourceKey, 

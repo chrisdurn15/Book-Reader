@@ -4,10 +4,10 @@
  * Talks to the rotating Anna's Archive mirrors via a health-checked MirrorEngine,
  * routes the query through a hidden WebView (which solves the Cloudflare challenge
  * and captures per-domain cookies), then parses the real /search?q=&display=table
- * HTML table (title / author / year / size / language / md5 link).
+ * results HTML (title / author per /books/<id>-<slug>-<id> card).
  *
- * De-duplicates by md5 and honours a long search runtime so Cloudflare lets the
- * response through (Anna's Archive intentionally makes search slow).
+ * De-duplicates by numeric book id and honours a long search runtime so Cloudflare
+ * lets the response through (Anna's Archive intentionally makes search slow).
  */
 
 import { CookieJar } from './cookie-jar';
@@ -45,40 +45,9 @@ const DEFAULT_OPTIONS: AnnasSearchOptions = {
   maxSearchTimeMs: 120_000,
 };
 
-function parseSize(text: string): number | null {
-  const m = text.match(/([\d]+(?:\.[\d]+)?)\s*([KMGT]?B)/i);
-  if (!m) return null;
-  const n = parseFloat(m[1]);
-  const unit = m[2].toUpperCase();
-  if (unit === 'GB') return n * 1e9;
-  if (unit === 'MB') return n * 1e6;
-  if (unit === 'KB') return n * 1e3;
-  return null;
-}
-
-function detectFormat(md5: string, extension: string): 'EPUB' | 'PDF' | 'HTML' | 'unknown' {
-  const lower = md5.toLowerCase();
-  if (lower.includes('pdf')) return 'PDF';
-  if (lower.includes('epub')) return 'EPUB';
-  if (lower.includes('html')) return 'HTML';
-  return extension ? (extension.toUpperCase() === 'HTML' ? 'HTML' : 'unknown') : 'unknown';
-}
-
-/**
- * Extract the per-row metadata block (year · size · language · extension) that
- * immediately precedes an md5 link in the search table.
- */
-function extractRowMeta(html: string, linkIndex: number): string {
-  const before = html.slice(Math.max(0, linkIndex - 4000), linkIndex);
-  const after = html.slice(linkIndex, linkIndex + 2000);
-  const combined = before + ' ' + after;
-  const metaRe = /(?:\n|\s)(?:\d{3,4}(?:[.,]\d+)?\s*GB|[\d.]+\s*(?:KB|MB|GB))\s*·\s*(?:[a-z]{2,3})\s*·\s*([a-z0-9]+)\s*·\s*(?:\d{3,4}(?:[.,]\d+)?\s*GB|[\d.]+\s*(?:KB|MB|GB))/i;
-  const m = metaRe.exec(combined);
-  return m ? m[0].trim() : '';
-}
-
 /**
  * Parse the raw Anna's Archive search HTML into structured results.
+ * Handles the modern HTML structure with `/books/<id>-<slug>-<id>` links.
  */
 export function parseAnnasHtml(html: string, baseUrl: string): SearchResult[] {
   const results: SearchResult[] = [];
@@ -93,49 +62,34 @@ export function parseAnnasHtml(html: string, baseUrl: string): SearchResult[] {
     if (!hrefMatch) continue;
     const href = hrefMatch[1];
 
-    const md5Match = href.match(/\/md5\/([a-f0-9]{32})/i);
-    if (!md5Match) continue;
-    const md5 = md5Match[1].toLowerCase();
-    if (seen.has(md5)) continue;
-    seen.add(md5);
+    const bookMatch = href.match(/\/books\/(\d+)-([^&]+?)-(\d+)/i);
+    if (!bookMatch) continue;
+    const id = bookMatch[1];
+    if (seen.has(id)) continue;
+    seen.add(id);
 
     const linkText = inner.replace(/<[^>]*>/g, '').trim();
-    if (!linkText || /^save$/i.test(linkText)) continue;
+    if (!linkText) continue;
 
-    const meta = extractRowMeta(html, match.index);
-    const metaParts = meta.split('·').map((s) => s.trim()).filter(Boolean);
-
-    let title = linkText.slice(0, 200);
+    const lines = linkText.split('\n').map((l) => l.trim()).filter(Boolean);
+    let title = '';
     let author = '';
-    let year: string | number | null = null;
-    let language = '';
-    let extension = '';
-    let size: number | null = null;
-
-    for (const part of metaParts) {
-      if (year === null && /^(1[0-9]{3}|20\d{2})$/.test(part)) year = parseInt(part, 10);
-      else if (size === null && parseSize(part) !== null) size = parseSize(part);
-      else {
-        const extMatch = part.match(/\.[a-z0-9]{2,4}$/i);
-        if (extMatch) extension = extMatch[0].toLowerCase();
-        else if (/^[a-z]{2,3}$/.test(part) && language === '') language = part;
-      }
-    }
-
-    const format = detectFormat(md5, extension);
+    if (lines.length >= 1) title = lines[0];
+    if (lines.length >= 2) author = lines[1];
+    if (!title) title = linkText;
 
     results.push({
-      id: md5,
-      downloadUrl: `${baseUrl}/download/${md5}/${md5}.${extension || 'epub'}`,
+      id,
+      downloadUrl: `${baseUrl}/download/${id}`,
       title,
       author,
-      year,
-      language,
-      size,
-      extension,
-      md5,
-      detailUrl: `${baseUrl}/md5/${md5}`,
-      format,
+      year: null,
+      language: '',
+      size: null,
+      extension: '',
+      md5: id,
+      detailUrl: `${baseUrl}/books/${id}`,
+      format: 'unknown',
       description: '',
     });
 

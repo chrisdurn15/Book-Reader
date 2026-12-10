@@ -237,3 +237,39 @@ export const LIBGEN_MIRRORS = [
 - **Downloads blocked by CF** → always go through the cookie-scoped WebView, not bare fetch.
 - **Legal/ToS** → this mirrors public, legally-grey sources; keep usage reasonable (rate limits)
   and don't scrape beyond search/detail/download.
+
+---
+
+## 9. LIVE DISCOVERY (2025-08-09) — Anna's Archive rewrote its HTML
+
+During runtime verification, `annas-archive.is /search?q=moby+dick&display=table` returns
+**131 KB** (no Cloudflare challenge) but **0 `/md5/` links** — the old parser found nothing.
+The site was fully rewritten to a modern Tailwind SPA. New facts verified against the live
+network (all mirrors share the same structure):
+
+- **Search results** live inside `<main class="main"><div class="main-inner">`. Each hit is a
+  card with a single link: `<a href="/books/<id>-<slug>-<id>" class="custom-a">` whose inner text
+  is `<title>\n<author>` (e.g. `MOBY DICK\nUnknown author`).
+- **Book URL** = `/books/<numeric-id>-<slug>-<numeric-id>` (e.g. `/books/3378909-moby-dick-3378909`).
+- **Dedupe by numeric `id`** (NOT 32-hex MD5). There are ~40 `<a>` tags per page but only ~20 book
+  links (the rest are nav/icons).
+- **Detail page** `/books/<id>-<slug>-<id>` has tabs `book-tab-downloads`, `book-tab-overview`,
+  `book-tab-related`, `book-tab-details`.
+- **⚠️ Direct downloads require an account** — the detail page literally says: *"This page keeps the
+  familiar Anna's Archive mirror layout, but direct file delivery here is still being finalized. The
+  buttons below intentionally route through the account or membership flow for now."* No `.epub`/`.pdf`/
+  `/dl` links exist in the HTML. **Downloads may need to fall back to the older MD5 route or a
+  WebView-rendered account flow** — flag for investigation.
+- **Mirrors:** `.is` healthy (real 131 KB results), `.li` returns a small malformed page (rejected),
+  `.cc` Cloudflare-403s, `.org`/`.at` DNS-blocked in sandbox. Probe correctly resolves `.is` as active.
+
+**Fixes applied:**
+- `parseAnnasHtml` now matches `/books/(\d+)-...` links, dedupes by numeric id, extracts title (line 0)
+  + author (line 1). Removed now-unused `parseSize` / `detectFormat` / `extractRowMeta`.
+- `convertAnnasResults` (index.tsx) maps `item.id` → `/books/<id>` detail URL.
+- Full pipeline verified end-to-end against the live network: mirror discovery → 131 KB fetch →
+  20 results parsed → 20 app-format results. TypeScript still compiles clean.
+
+**TODO if direct downloads stay gated:** implement a WebView-rendered detail page that captures the
+real download button href (which *may* still resolve to a live upstream mirror in some cases) OR
+revert to probing the old `/md5/<id>` route.

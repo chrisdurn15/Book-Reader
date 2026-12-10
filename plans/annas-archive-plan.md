@@ -97,6 +97,21 @@ upstream mirror. Each host gets its own cookie-scoped session.
 - Add **`resolveUpstreamMirror()`**: after fetching a detail page, extract the live mirror hostname
   from the download link and return the domain that actually hosts the file.
 
+### 3.5 `mirror-updater.ts` — self-updating mirror discovery (implemented)
+- **`MirrorUpdater`** keeps the front-end domain live:
+  1. Loads last-known-good mirror persisted by a previous run.
+  2. Optionally fetches a small, remote, community-maintained "current mirrors" JSON
+     (`remoteUpdateUrl`) and merges any new domains into the probe pool (never drops working ones).
+  3. Probes candidate `annas-archive.{tld}` domains sequentially (cheap liveness check, GET
+     `/search?q=__ping__&display=table`, detects CF challenge, no parallelism), persisting the
+     active one for the next search.
+- **`mirror-store.ts`** — process-wide singleton wrapping `MirrorUpdater`; `getActiveMirror()`
+  returns the currently-active domain for the search flow; `onMirrorState()` for UI status.
+- **Wired into `search-screen.tsx`**: `handleSearch` calls `getActiveMirror()` first, then runs the
+  search against the discovered domain (falls back to the static seed list).
+- Verified against real network: probe correctly identifies the live domain (e.g. `annas-archive.is`).
+  DNS-blocked domains in the sandbox fail gracefully and are skipped.
+
 ### 4.2 `anti-bot.ts` — fix cookie capture (the critical bug)
 - `generateCookies()` is fake → replace with a **cookie jar** that stores the real
   `cf_clearance`/`_cfuvid` returned by the WebView, **scoped per domain**.

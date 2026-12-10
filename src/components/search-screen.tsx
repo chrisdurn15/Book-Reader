@@ -21,7 +21,9 @@ import { Collapsible } from '@/components/ui/collapsible';
 import { ExternalLink } from '@/components/external-link';
 import { useTheme } from '@/hooks/use-theme';
 import { BottomTabInset, Spacing } from '@/constants/theme';
+import { ANNA_MIRRORS } from '@/constants/mirrors';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getActiveMirror } from '@/services/annas-archive/mirror-store';
 import { searchViaWebView } from '@/services/annas-archive/annas-search-service';
 import type { SearchResult } from '@/services/annas-archive/annas-search-service';
 
@@ -45,8 +47,18 @@ export default function SearchScreen({ navigation }: SearchScreenProps) {
     setResults([]);
 
     try {
+      // Discover the currently-active Anna's Archive domain (probes the
+      // rotating front-end, persists it for next time). Then run the search
+      // against it. Falls back to the static seed list if discovery fails.
+      let activeMirror = await getActiveMirror();
+      let mirrors = ANNA_MIRRORS;
+      if (activeMirror) {
+        const m = mirrors.find((x) => x.url === activeMirror);
+        mirrors = m ? [m] : mirrors;
+      }
       const searchResults = await searchViaWebView(query, {
         maxResults: 20,
+        mirrors,
       });
       setResults(searchResults.results ?? []);
       if (!searchResults.results?.length) setResults([]);

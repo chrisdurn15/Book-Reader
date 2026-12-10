@@ -1,0 +1,384 @@
+// Movies and TV from the Internet Archive: search, episode lists, streaming URLs and downloads.
+import * as FileSystem from 'expo-file-system/legacy';
+
+export type VideoKind = 'movies' | 'tv';
+
+export type VideoResult = {
+  id: string;
+  title: string;
+  year: string;
+  runtime: string;
+  publicDomain: boolean;
+  thumb: string;
+};
+
+export type Episode = {
+  key: string; // itemId/fileName, unique across the app
+  itemId: string;
+  file: string; // path inside the item
+  title: string;
+  season: number | null;
+  episode: number | null;
+  url: string;
+  size: number | null;
+  seconds: number | null;
+};
+
+export type VideoItem = {
+  id: string;
+  title: string;
+  year: string;
+  description: string;
+  publicDomain: boolean;
+  episodes: Episode[];
+};
+
+export type SavedVideo = {
+  key: string;
+  itemId: string;
+  itemTitle: string;
+  title: string;
+  season: number | null;
+  episode: number | null;
+  file: string; // file name inside videoDir
+  size: number | null;
+  added: number;
+};
+
+const MOVIE_COLLECTIONS = [
+  'feature_films',
+  'silent_films',
+  'Film_Noir',
+  'SciFi_Horror',
+  'Comedy_Films',
+  'classic_cartoons',
+  'animationandcartoons',
+  'prelinger',
+];
+const TV_COLLECTIONS = ['classic_tv'];
+
+const PAGE_SIZE = 30;
+
+function first(v: unknown): string {
+  if (Array.isArray(v)) return v.length ? String(v[0]) : '';
+  return v == null ? '' : String(v);
+}
+
+function isPublicDomain(license: unknown): boolean {
+  return /publicdomain|creativecommons/i.test(first(license));
+}
+
+async function getJson(url: string, ms = 20000): Promise<any> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const r = await fetch(url, { signal: ctrl.signal });
+    if (!r.ok) throw new Error('Internet Archive returned HTTP ' + r.status + '.');
+    return await r.json();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+function cleanQuery(q: string): string {
+  // Keep letters, digits and spaces; Lucene operators in user text break the query.
+  return q.replace(/[^\p{L}\p{N}\s'-]+/gu, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export async function searchVideos(query: string, kind: VideoKind, page = 1): Promise<{ results: VideoResult[]; total: number }> {
+  const terms = cleanQuery(query);
+  const cols = (kind === 'tv' ? TV_COLLECTIONS : MOVIE_COLLECTIONS).join(' OR ');
+  const base = `mediatype:movies AND collection:(${cols}) AND -access-restricted-item:true`;
+  const run = async (q: string) => {
+    const params = [
+      'q=' + encodeURIComponent(q),
+      'fl[]=identifier',
+      'fl[]=title',
+      'fl[]=year',
+      'fl[]=runtime',
+      'fl[]=licenseurl',
+      'sort[]=' + encodeURIComponent('downloads desc'),
+      'rows=' + PAGE_SIZE,
+      'page=' + page,
+      'output=json',
+    ].join('&');
+    const json = await getJson('https://archive.org/advancedsearch.php?' + params);
+    const docs: any[] = (json && json.response && json.response.docs) || [];
+    const total = Number((json && json.response && json.response.numFound) || 0);
+    return {
+      total,
+      results: docs
+        .filter((d) => d && d.identifier && d.title)
+        .map((d) => ({
+          id: String(d.identifier),
+          title: first(d.title),
+          year: first(d.year).slice(0, 4),
+          runtime: first(d.runtime),
+          publicDomain: isPublicDomain(d.licenseurl),
+          thumb: 'https://archive.org/services/img/' + encodeURIComponent(String(d.identifier)),
+        })),
+    };
+  };
+  // With no search words, show the most watched full-length films (or shows) rather than short clips.
+  if (!terms) return run(kind === 'tv' ? base : base.replace(/collection:\([^)]*\)/, 'collection:(feature_films)'));
+  // Title matches are far more precise; fall back to all text when the title finds little.
+  const byTitle = await run(`title:(${terms}) AND ${base}`);
+  if (byTitle.total >= 5 || page > 1) return byTitle;
+  const byText = await run(`(${terms}) AND ${base}`);
+  const seen = new Set(byTitle.results.map((r) => r.id));
+  return {
+    total: byTitle.total + byText.total,
+    results: byTitle.results.concat(byText.results.filter((r) => !seen.has(r.id))),
+  };
+}
+
+// Formats a phone can play, best first.
+const PLAYABLE = ['h.264', 'h.264 IA', 'MPEG4', '512Kb MPEG4'];
+
+function parseLength(v: unknown): number | null {
+  const s = first(v);
+  if (!s) return null;
+  if (/^\d+(\.\d+)?$/.test(s)) return Number(s);
+  const parts = s.split(':').map(Number);
+  if (parts.some((n) => isNaN(n))) return null;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}
+
+function episodeNumbers(path: string): { season: number | null; episode: number | null } {
+  const name = path.split('/').pop() || path;
+  let m = name.match(/s(\d{1,2})[\s._-]*e(\d{1,3})/i) || name.match(/\b(\d{1,2})x(\d{1,3})\b/);
+  if (m) return { season: Number(m[1]), episode: Number(m[2]) };
+  m = path.match(/season[\s._-]*(\d{1,2})/i);
+  const ep = name.match(/(?:episode|ep)[\s._-]*(\d{1,3})/i);
+  return { season: m ? Number(m[1]) : null, episode: ep ? Number(ep[1]) : null };
+}
+
+function episodeTitle(path: string, fileTitle: unknown): string {
+  const t = first(fileTitle).trim();
+  if (t) return t;
+  let name = (path.split('/').pop() || path).replace(/\.[a-z0-9]{2,4}$/i, '').replace(/_512kb$/i, '');
+  // "Show S01E02 - Title" -> "Title"; keep the whole name when nothing follows the number.
+  const numbered = /s\d{1,2}[\s._-]*e\d{1,3}/i.test(name);
+  const rest = name.replace(/^.*?s\d{1,2}[\s._-]*e\d{1,3}[\s._]*(-\s*)?/i, '');
+  // Only a show name and a number: the "S1 E2" label says it all.
+  if (numbered && !rest.replace(/[\W_]+/g, '')) return '';
+  if (rest.trim()) name = rest;
+  return name.replace(/[_.]+/g, ' ').replace(/\s+/g, ' ').trim() || path;
+}
+
+export function streamUrl(itemId: string, file: string): string {
+  return 'https://archive.org/download/' + encodeURIComponent(itemId) + '/' + file.split('/').map(encodeURIComponent).join('/');
+}
+
+export async function loadVideoItem(id: string): Promise<VideoItem> {
+  const meta = await getJson('https://archive.org/metadata/' + encodeURIComponent(id));
+  const md = (meta && meta.metadata) || {};
+  if (String(md['access-restricted-item']) === 'true') throw new Error('This video can only be borrowed on archive.org.');
+  const files: any[] = (meta && meta.files) || [];
+
+  // One entry per original video: derivatives point back to their original with `original`.
+  const groups = new Map<string, any[]>();
+  for (const f of files) {
+    const fmt = String(f.format || '');
+    if (!PLAYABLE.includes(fmt) || !/\.(mp4|m4v)$/i.test(String(f.name || ''))) continue;
+    const root = f.source === 'derivative' && f.original ? String(f.original) : String(f.name);
+    const list = groups.get(root) || [];
+    list.push(f);
+    groups.set(root, list);
+  }
+
+  const episodes: Episode[] = [];
+  for (const [root, list] of groups) {
+    list.sort((a, b) => PLAYABLE.indexOf(a.format) - PLAYABLE.indexOf(b.format));
+    const f = list[0];
+    const seconds = parseLength(f.length) ?? parseLength(list.find((x) => x.length)?.length);
+    // Skip samples and trailers that ride along with a film.
+    if (seconds != null && seconds < 45) continue;
+    const name = String(f.name);
+    const nums = episodeNumbers(root);
+    episodes.push({
+      key: id + '/' + name,
+      itemId: id,
+      file: name,
+      title: episodeTitle(root, f.title || list.find((x) => x.title)?.title),
+      season: nums.season,
+      episode: nums.episode,
+      url: streamUrl(id, name),
+      size: f.size ? Number(f.size) : null,
+      seconds,
+    });
+  }
+
+  episodes.sort(
+    (a, b) =>
+      (a.season ?? 0) - (b.season ?? 0) ||
+      (a.episode ?? 0) - (b.episode ?? 0) ||
+      a.file.localeCompare(b.file, undefined, { numeric: true })
+  );
+
+  return {
+    id,
+    title: first(md.title) || id,
+    year: first(md.year || md.date).slice(0, 4),
+    description: first(md.description).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1500),
+    publicDomain: isPublicDomain(md.licenseurl),
+    episodes,
+  };
+}
+
+export function formatSize(bytes: number | null): string {
+  if (!bytes) return '';
+  if (bytes >= 1e9) return (bytes / 1e9).toFixed(1) + ' GB';
+  return Math.max(1, Math.round(bytes / 1e6)) + ' MB';
+}
+
+export function formatDuration(seconds: number | null): string {
+  if (!seconds) return '';
+  const m = Math.round(seconds / 60);
+  return m >= 60 ? Math.floor(m / 60) + ' h ' + (m % 60) + ' min' : m + ' min';
+}
+
+// ---------- Downloads ----------
+// Kept at module level so downloads continue, and keep reporting progress, when the screen is closed and reopened.
+
+export const videoDir = (FileSystem.documentDirectory ?? '') + 'videos/';
+const indexFile = (FileSystem.documentDirectory ?? '') + 'videos.json';
+
+export type DownloadState = { pct: number; queued?: boolean; error?: string };
+
+let saved: SavedVideo[] | null = null;
+const states: Record<string, DownloadState> = {};
+const queue: { ep: Episode; itemTitle: string }[] = [];
+let active: { key: string; task: FileSystem.DownloadResumable } | null = null;
+const listeners = new Set<() => void>();
+
+function emit() {
+  for (const l of listeners) l();
+}
+
+export function subscribeDownloads(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+export function downloadStates(): Record<string, DownloadState> {
+  return { ...states };
+}
+
+export async function loadSaved(): Promise<SavedVideo[]> {
+  if (saved) return saved;
+  try {
+    const info = await FileSystem.getInfoAsync(indexFile);
+    saved = info.exists ? JSON.parse(await FileSystem.readAsStringAsync(indexFile)) : [];
+  } catch {
+    saved = [];
+  }
+  return saved!;
+}
+
+async function writeSaved(list: SavedVideo[]) {
+  saved = list;
+  await FileSystem.writeAsStringAsync(indexFile, JSON.stringify(list));
+  emit();
+}
+
+export function savedUri(v: SavedVideo): string {
+  return videoDir + v.file;
+}
+
+export async function deleteSaved(key: string) {
+  const list = await loadSaved();
+  const v = list.find((x) => x.key === key);
+  if (v) {
+    try {
+      await FileSystem.deleteAsync(savedUri(v), { idempotent: true });
+    } catch {}
+  }
+  delete states[key];
+  await writeSaved(list.filter((x) => x.key !== key));
+}
+
+export function queueDownloads(eps: Episode[], itemTitle: string) {
+  const have = new Set((saved || []).map((s) => s.key));
+  for (const ep of eps) {
+    const st = states[ep.key];
+    if (have.has(ep.key) || (st && !st.error)) continue;
+    states[ep.key] = { pct: 0, queued: true };
+    queue.push({ ep, itemTitle });
+  }
+  emit();
+  void pump();
+}
+
+export async function cancelDownload(key: string) {
+  const i = queue.findIndex((q) => q.ep.key === key);
+  if (i >= 0) queue.splice(i, 1);
+  if (active && active.key === key) {
+    try {
+      await active.task.cancelAsync();
+    } catch {}
+  }
+  delete states[key];
+  emit();
+}
+
+async function pump() {
+  if (active) return;
+  const next = queue.shift();
+  if (!next) return;
+  const { ep, itemTitle } = next;
+  const fileName = Date.now() + '-' + (ep.file.split('/').pop() || 'video.mp4').replace(/[^\w.-]+/g, '_');
+  const dest = videoDir + fileName;
+  states[ep.key] = { pct: 0 };
+  emit();
+  let lastPct = -1;
+  try {
+    await loadSaved();
+    await FileSystem.makeDirectoryAsync(videoDir, { intermediates: true });
+    const task = FileSystem.createDownloadResumable(ep.url, dest, {}, (p) => {
+      const total = p.totalBytesExpectedToWrite > 0 ? p.totalBytesExpectedToWrite : ep.size ?? 0;
+      if (total <= 0) return;
+      const pct = Math.min(99, Math.floor((p.totalBytesWritten / total) * 100));
+      if (pct !== lastPct && states[ep.key]) {
+        lastPct = pct;
+        states[ep.key] = { pct };
+        emit();
+      }
+    });
+    active = { key: ep.key, task };
+    const res = await task.downloadAsync();
+    if (!states[ep.key]) {
+      // Cancelled.
+      await FileSystem.deleteAsync(dest, { idempotent: true });
+    } else if (!res || res.status < 200 || res.status >= 300) {
+      throw new Error('Download failed (error ' + (res ? res.status : '?') + ').');
+    } else {
+      await writeSaved([
+        {
+          key: ep.key,
+          itemId: ep.itemId,
+          itemTitle,
+          title: ep.title,
+          season: ep.season,
+          episode: ep.episode,
+          file: fileName,
+          size: ep.size,
+          added: Date.now(),
+        },
+        ...(saved || []),
+      ]);
+      states[ep.key] = { pct: 100 };
+    }
+  } catch (e) {
+    try {
+      await FileSystem.deleteAsync(dest, { idempotent: true });
+    } catch {}
+    if (states[ep.key]) states[ep.key] = { pct: 0, error: e instanceof Error ? e.message : String(e) };
+  } finally {
+    active = null;
+    emit();
+    void pump();
+  }
+}

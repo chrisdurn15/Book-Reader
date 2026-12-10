@@ -18,7 +18,8 @@ import {
   Platform,
 } from 'react-native';
 import { getRandomUserAgent } from '../constants/network';
-import { Stack } from 'expo-router';
+import { Stack, router } from 'expo-router';
+import { THEMES, type ThemeKey } from '../constants/readerThemes';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
@@ -2508,12 +2509,6 @@ function fitFont(blocks: Block[], width: number, height: number, max: number, se
 // ---------------------------------------------------------------------------
 // Reader themes and view modes
 // ---------------------------------------------------------------------------
-const THEMES = {
-  paper: { name: 'Light', bg: '#FAF7F0', text: '#2B2B2B', muted: '#8A857A', bar: '#EFEADD' },
-  sepia: { name: 'Beige', bg: '#F1E4C8', text: '#4A3B25', muted: '#8F7B5A', bar: '#E6D5B0' },
-  night: { name: 'Dark', bg: '#16181D', text: '#C9CED6', muted: '#6B7280', bar: '#20232A' },
-} as const;
-type ThemeKey = keyof typeof THEMES;
 
 // Reading fonts. iOS ships these typefaces; Android only has its own system families, so it gets its own list.
 type ReadingFont = { key: string; label: string; family: string; serif: boolean };
@@ -3452,6 +3447,10 @@ export default function ReaderScreen() {
     );
   }
 
+  function openVideos() {
+    router.push({ pathname: '/videos', params: { theme: themeKey } });
+  }
+
   function wideButton(label: string, onPress: () => void, primary = false) {
     return (
       <Pressable
@@ -3686,6 +3685,7 @@ export default function ReaderScreen() {
           {wideButton('Open a file', pickPdf, true)}
           {wideButton('Library', () => setPanel('library'))}
           {wideButton('Find books', () => setPanel('search'))}
+          {wideButton('Movies & TV', openVideos)}
           <Text style={[styles.sectionLabel, { color: theme.muted, marginTop: 28 }]}>RECENT</Text>
           {library.length === 0 ? (
             <Text style={{ color: theme.muted, fontSize: 15 }}>Books you open or download will appear here.</Text>
@@ -4034,6 +4034,7 @@ export default function ReaderScreen() {
                 {wideButton('Open a file', pickPdf, !fileName)}
                 {wideButton('Library', () => { closeMenu(); setPanel('library'); })}
                 {wideButton('Find books', () => { closeMenu(); setPanel('search'); })}
+                {wideButton('Movies & TV', () => { closeMenu(); openVideos(); })}
               </View>
 
               {/* === ZLIB UI === kept out of the way at the bottom of the menu */}

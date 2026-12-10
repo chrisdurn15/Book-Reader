@@ -1,0 +1,479 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, FlatList, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useVideoPlayer, VideoView } from 'expo-video';
+import { THEMES, type ThemeKey } from '../constants/readerThemes';
+import {
+  cancelDownload,
+  deleteSaved,
+  downloadStates,
+  formatDuration,
+  formatSize,
+  loadSaved,
+  loadVideoItem,
+  queueDownloads,
+  savedUri,
+  searchVideos,
+  subscribeDownloads,
+  type DownloadState,
+  type Episode,
+  type SavedVideo,
+  type VideoItem,
+  type VideoKind,
+  type VideoResult,
+} from '../services/archiveVideo';
+
+type Tab = VideoKind | 'saved';
+const TABS: { key: Tab; label: string }[] = [
+  { key: 'movies', label: 'Movies' },
+  { key: 'tv', label: 'TV shows' },
+  { key: 'saved', label: 'Saved' },
+];
+type Row = { type: 'season'; season: number | null; eps: Episode[] } | { type: 'ep'; ep: Episode };
+
+function epLabel(season: number | null, episode: number | null): string {
+  if (season != null && episode != null) return 'S' + season + ' E' + episode;
+  if (episode != null) return 'E' + episode;
+  return '';
+}
+
+export default function VideosScreen() {
+  const params = useLocalSearchParams<{ theme?: string }>();
+  const theme = THEMES[(params.theme as ThemeKey) in THEMES ? (params.theme as ThemeKey) : 'paper'];
+  const insets = useSafeAreaInsets();
+
+  const [tab, setTab] = useState<Tab>('movies');
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<VideoResult[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const searchId = useRef(0);
+
+  const [item, setItem] = useState<VideoItem | null>(null);
+  const [itemLoading, setItemLoading] = useState(false);
+  const [itemError, setItemError] = useState('');
+  const [descOpen, setDescOpen] = useState(false);
+
+  const [nowPlaying, setNowPlaying] = useState<{ key: string; title: string } | null>(null);
+  const player = useVideoPlayer(null);
+
+  const [dl, setDl] = useState<Record<string, DownloadState>>(downloadStates());
+  const [saved, setSaved] = useState<SavedVideo[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => {
+      if (!alive) return;
+      setDl(downloadStates());
+      loadSaved().then((s) => alive && setSaved(s.slice()));
+    };
+    refresh();
+    const off = subscribeDownloads(refresh);
+    return () => {
+      alive = false;
+      off();
+    };
+  }, []);
+
+  const savedByKey = useMemo(() => new Map(saved.map((s) => [s.key, s])), [saved]);
+
+  function runSearch(kind: VideoKind, q: string, nextPage = 1) {
+    setLoading(true);
+    setError('');
+    if (nextPage === 1) setResults([]);
+    return fetchResults(++searchId.current, kind, q, nextPage);
+  }
+
+  async function fetchResults(id: number, kind: VideoKind, q: string, nextPage: number) {
+    try {
+      const r = await searchVideos(q, kind, nextPage);
+      if (id !== searchId.current) return;
+      setResults((prev) => (nextPage === 1 ? r.results : prev.concat(r.results.filter((x) => !prev.some((p) => p.id === x.id)))));
+      setTotal(r.total);
+      setPage(nextPage);
+      if (nextPage === 1 && r.results.length === 0) setError('Nothing found. Try fewer or different words.');
+    } catch (e) {
+      if (id !== searchId.current) return;
+      setError(e instanceof Error && e.name !== 'AbortError' ? e.message : 'Could not reach the Internet Archive.');
+    } finally {
+      if (id === searchId.current) setLoading(false);
+    }
+  }
+
+  // Show the most watched films until the person searches.
+  useEffect(() => {
+    void fetchResults(++searchId.current, 'movies', '', 1);
+  }, []);
+
+  function selectTab(next: Tab) {
+    if (next === tab) return;
+    setTab(next);
+    if (next !== 'saved') void runSearch(next, query);
+  }
+
+  async function openItem(id: string) {
+    setItem(null);
+    setItemError('');
+    setDescOpen(false);
+    setItemLoading(true);
+    try {
+      const it = await loadVideoItem(id);
+      if (it.episodes.length === 0) throw new Error('This item has no video that can play on a phone.');
+      setItem(it);
+    } catch (e) {
+      setItemError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setItemLoading(false);
+    }
+  }
+
+  function closeItem() {
+    setItem(null);
+    setItemError('');
+    setItemLoading(false);
+  }
+
+  async function play(key: string, title: string, uri: string) {
+    setNowPlaying({ key, title });
+    try {
+      await player.replaceAsync(uri);
+      player.play();
+    } catch (e) {
+      setNowPlaying(null);
+      Alert.alert('Could not play this video', e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  function playEpisode(ep: Episode) {
+    const local = savedByKey.get(ep.key);
+    const name = [epLabel(ep.season, ep.episode), ep.title].filter(Boolean).join(' · ');
+    void play(ep.key, name, local ? savedUri(local) : ep.url);
+  }
+
+  function stopPlaying() {
+    player.pause();
+    setNowPlaying(null);
+  }
+
+  function confirmDownload(eps: Episode[], label: string) {
+    if (!item) return;
+    const todo = eps.filter((e) => !savedByKey.has(e.key));
+    if (todo.length === 0) return;
+    const bytes = todo.reduce((n, e) => n + (e.size ?? 0), 0);
+    if (todo.length === 1) {
+      queueDownloads(todo, item.title);
+      return;
+    }
+    Alert.alert(
+      label,
+      todo.length + ' videos' + (bytes ? ', about ' + formatSize(bytes) : '') + '. They download one after another and keep going if you leave this screen.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Download', onPress: () => queueDownloads(todo, item.title) },
+      ]
+    );
+  }
+
+  function confirmDelete(v: SavedVideo) {
+    Alert.alert('Delete this video?', [epLabel(v.season, v.episode), v.title || v.itemTitle].filter(Boolean).join(' · '), [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => {
+          if (nowPlaying?.key === v.key) stopPlaying();
+          void deleteSaved(v.key);
+        },
+      },
+    ]);
+  }
+
+  // ---------- small pieces ----------
+
+  function smallButton(label: string, onPress: () => void, primary = false) {
+    return (
+      <Pressable
+        onPress={onPress}
+        hitSlop={6}
+        style={[styles.smallBtn, primary ? { backgroundColor: theme.text } : { backgroundColor: theme.bar, borderColor: theme.muted + '55', borderWidth: 1 }]}
+      >
+        <Text style={{ color: primary ? theme.bg : theme.text, fontWeight: '700', fontSize: 13 }}>{label}</Text>
+      </Pressable>
+    );
+  }
+
+  function downloadControl(ep: Episode) {
+    if (savedByKey.has(ep.key)) return <Text style={{ color: theme.muted, fontSize: 13, fontWeight: '700' }}>Saved</Text>;
+    const st = dl[ep.key];
+    if (st && st.error) return smallButton('Retry', () => queueDownloads([ep], item ? item.title : ''));
+    if (st && st.pct < 100) {
+      return (
+        <Pressable onPress={() => void cancelDownload(ep.key)} hitSlop={6}>
+          <Text style={{ color: theme.muted, fontSize: 13, fontWeight: '700' }}>{st.queued ? 'Queued ✕' : st.pct + '% ✕'}</Text>
+        </Pressable>
+      );
+    }
+    return smallButton('Download', () => confirmDownload([ep], 'Download'));
+  }
+
+  // ---------- player ----------
+
+  const playerBlock = nowPlaying && (
+    <View style={{ backgroundColor: '#000' }}>
+      <VideoView player={player} style={styles.video} fullscreenOptions={{ enable: true }} contentFit="contain" />
+      <View style={[styles.nowRow, { backgroundColor: theme.bar }]}>
+        <Text numberOfLines={1} style={{ flex: 1, color: theme.text, fontWeight: '600' }}>
+          {nowPlaying.title}
+        </Text>
+        <Pressable onPress={stopPlaying} hitSlop={10}>
+          <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16 }}>Close</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+
+  // ---------- item (film or show) ----------
+
+  const rows: Row[] = useMemo(() => {
+    if (!item) return [];
+    if (item.episodes.length < 2) return item.episodes.map((ep) => ({ type: 'ep' as const, ep }));
+    const bySeason = new Map<number | null, Episode[]>();
+    for (const ep of item.episodes) {
+      const list = bySeason.get(ep.season) || [];
+      list.push(ep);
+      bySeason.set(ep.season, list);
+    }
+    const out: Row[] = [];
+    const multiSeason = bySeason.size > 1;
+    for (const [season, eps] of bySeason) {
+      if (multiSeason) out.push({ type: 'season', season, eps });
+      for (const ep of eps) out.push({ type: 'ep', ep });
+    }
+    return out;
+  }, [item]);
+
+  function itemHeader(it: VideoItem) {
+    const allBytes = it.episodes.reduce((n, e) => n + (e.size ?? 0), 0);
+    const single = it.episodes.length === 1 ? it.episodes[0] : null;
+    return (
+      <View style={{ paddingHorizontal: 18, paddingTop: 14 }}>
+        <Text style={[styles.itemTitle, { color: theme.text }]}>{it.title}</Text>
+        <Text style={{ color: theme.muted, marginTop: 4 }}>
+          {[it.year, it.publicDomain ? 'Public domain' : '', single ? formatDuration(single.seconds) : it.episodes.length + ' videos']
+            .filter(Boolean)
+            .join(' · ')}
+        </Text>
+        {!!it.description && (
+          <Pressable onPress={() => setDescOpen((o) => !o)}>
+            <Text numberOfLines={descOpen ? undefined : 3} style={{ color: theme.text, marginTop: 10, lineHeight: 20 }}>
+              {it.description}
+            </Text>
+          </Pressable>
+        )}
+        <View style={{ flexDirection: 'row', gap: 10, marginTop: 14, marginBottom: 6, flexWrap: 'wrap' }}>
+          {single ? (
+            <>
+              {smallButton('Play', () => playEpisode(single), true)}
+              {downloadControl(single)}
+              {!!single.size && <Text style={{ color: theme.muted, alignSelf: 'center' }}>{formatSize(single.size)}</Text>}
+            </>
+          ) : (
+            smallButton('Download all' + (allBytes ? ' (' + formatSize(allBytes) + ')' : ''), () => confirmDownload(it.episodes, 'Download all'))
+          )}
+        </View>
+      </View>
+    );
+  }
+
+  function renderRow({ item: row }: { item: Row }) {
+    if (row.type === 'season') {
+      const bytes = row.eps.reduce((n, e) => n + (e.size ?? 0), 0);
+      const label = row.season == null ? 'Other videos' : 'Season ' + row.season;
+      return (
+        <View style={[styles.seasonRow, { borderColor: theme.muted + '33' }]}>
+          <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16, flex: 1 }}>{label}</Text>
+          {smallButton('Download season' + (bytes ? ' (' + formatSize(bytes) + ')' : ''), () => confirmDownload(row.eps, 'Download ' + label))}
+        </View>
+      );
+    }
+    const ep = row.ep;
+    const playing = nowPlaying?.key === ep.key;
+    return (
+      <Pressable onPress={() => playEpisode(ep)} style={[styles.epRow, { borderColor: theme.muted + '22' }]}>
+        <View style={{ flex: 1, paddingRight: 10 }}>
+          <Text numberOfLines={2} style={{ color: theme.text, fontWeight: playing ? '800' : '600', fontSize: 15 }}>
+            {(playing ? '▶ ' : '') + [epLabel(ep.season, ep.episode), ep.title].filter(Boolean).join(' · ')}
+          </Text>
+          <Text style={{ color: theme.muted, fontSize: 13, marginTop: 2 }}>
+            {[formatDuration(ep.seconds), formatSize(ep.size)].filter(Boolean).join(' · ')}
+          </Text>
+        </View>
+        {downloadControl(ep)}
+      </Pressable>
+    );
+  }
+
+  // ---------- saved ----------
+
+  function renderSaved({ item: v }: { item: SavedVideo }) {
+    const playing = nowPlaying?.key === v.key;
+    return (
+      <Pressable onPress={() => void play(v.key, [epLabel(v.season, v.episode), v.title || v.itemTitle].filter(Boolean).join(' · '), savedUri(v))} style={[styles.epRow, { borderColor: theme.muted + '22' }]}>
+        <View style={{ flex: 1, paddingRight: 10 }}>
+          <Text numberOfLines={2} style={{ color: theme.text, fontWeight: playing ? '800' : '600', fontSize: 15 }}>
+            {(playing ? '▶ ' : '') + [epLabel(v.season, v.episode), v.title].filter(Boolean).join(' · ')}
+          </Text>
+          <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 13, marginTop: 2 }}>
+            {[v.itemTitle !== v.title ? v.itemTitle : '', formatSize(v.size)].filter(Boolean).join(' · ')}
+          </Text>
+        </View>
+        {smallButton('Delete', () => confirmDelete(v))}
+      </Pressable>
+    );
+  }
+
+  const activeDownloads = Object.entries(dl).filter(([, s]) => !s.error && s.pct < 100).length;
+
+  // ---------- layout ----------
+
+  const showingItem = item || itemLoading || itemError;
+
+  return (
+    <View style={{ flex: 1, backgroundColor: theme.bg, paddingTop: insets.top }}>
+      <View style={styles.header}>
+        <Pressable onPress={() => (showingItem ? closeItem() : router.back())} hitSlop={12}>
+          <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>‹ {showingItem ? 'Results' : 'Books'}</Text>
+        </Pressable>
+        <Text style={{ color: theme.text, fontSize: 18, fontWeight: '700' }}>Movies & TV</Text>
+        <View style={{ width: 60 }} />
+      </View>
+
+      {playerBlock}
+
+      {showingItem ? (
+        itemLoading ? (
+          <View style={styles.center}>
+            <ActivityIndicator color={theme.muted} />
+          </View>
+        ) : itemError ? (
+          <View style={styles.center}>
+            <Text style={{ color: theme.muted, textAlign: 'center' }}>{itemError}</Text>
+          </View>
+        ) : (
+          <FlatList
+            data={rows}
+            keyExtractor={(r, i) => (r.type === 'ep' ? r.ep.key : 'season-' + r.season + '-' + i)}
+            renderItem={renderRow}
+            ListHeaderComponent={item ? itemHeader(item) : undefined}
+            extraData={[dl, saved, nowPlaying, descOpen, theme]}
+            contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+          />
+        )
+      ) : (
+        <>
+          <View style={{ paddingHorizontal: 18 }}>
+            <View style={styles.chips}>
+              {TABS.map((t) => {
+                const active = tab === t.key;
+                return (
+                  <Pressable
+                    key={t.key}
+                    onPress={() => selectTab(t.key)}
+                    style={[styles.chip, { backgroundColor: active ? theme.text : theme.bar, borderColor: active ? theme.text : theme.muted + '55' }]}
+                  >
+                    <Text style={{ color: active ? theme.bg : theme.text, fontWeight: '700', fontSize: 14 }}>
+                      {t.label + (t.key === 'saved' && activeDownloads ? ' (' + activeDownloads + '↓)' : '')}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            {tab !== 'saved' && (
+              <TextInput
+                value={query}
+                onChangeText={setQuery}
+                onSubmitEditing={() => void runSearch(tab, query)}
+                placeholder={tab === 'tv' ? 'Search classic TV' : 'Search movies'}
+                placeholderTextColor={theme.muted}
+                returnKeyType="search"
+                autoCorrect={false}
+                style={[styles.input, { color: theme.text, backgroundColor: theme.bar, borderColor: theme.muted + '55' }]}
+              />
+            )}
+          </View>
+
+          {tab === 'saved' ? (
+            <FlatList
+              data={saved}
+              keyExtractor={(v) => v.key}
+              renderItem={renderSaved}
+              extraData={[nowPlaying, theme]}
+              contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+              ListEmptyComponent={
+                <Text style={{ color: theme.muted, textAlign: 'center', padding: 32 }}>
+                  {activeDownloads ? 'Downloading ' + activeDownloads + ' video(s)…' : 'Videos you download appear here and play without internet.'}
+                </Text>
+              }
+            />
+          ) : (
+            <FlatList
+              data={results}
+              keyExtractor={(r) => r.id}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+              onEndReachedThreshold={0.6}
+              onEndReached={() => {
+                if (!loading && results.length > 0 && results.length < total) void runSearch(tab, query, page + 1);
+              }}
+              renderItem={({ item: r }) => (
+                <Pressable onPress={() => void openItem(r.id)} style={[styles.resultRow, { borderColor: theme.muted + '22' }]}>
+                  <Image source={{ uri: r.thumb }} style={[styles.thumb, { backgroundColor: theme.bar }]} resizeMode="cover" />
+                  <View style={{ flex: 1 }}>
+                    <Text numberOfLines={2} style={{ color: theme.text, fontWeight: '600', fontSize: 15 }}>
+                      {r.title}
+                    </Text>
+                    <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 13, marginTop: 3 }}>
+                      {[r.year, r.runtime, r.publicDomain ? 'Public domain' : ''].filter(Boolean).join(' · ')}
+                    </Text>
+                  </View>
+                </Pressable>
+              )}
+              ListHeaderComponent={
+                !query.trim() && results.length > 0 ? (
+                  <Text style={[styles.label, { color: theme.muted }]}>MOST WATCHED</Text>
+                ) : undefined
+              }
+              ListFooterComponent={
+                loading ? (
+                  <ActivityIndicator color={theme.muted} style={{ margin: 24 }} />
+                ) : error ? (
+                  <Text style={{ color: theme.muted, textAlign: 'center', padding: 24 }}>{error}</Text>
+                ) : undefined
+              }
+            />
+          )}
+        </>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingVertical: 12 },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
+  chips: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  chip: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 18, borderWidth: 1 },
+  input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 11, fontSize: 16, marginBottom: 6 },
+  label: { fontSize: 12, fontWeight: '700', letterSpacing: 1, marginTop: 12, marginBottom: 4, paddingHorizontal: 18 },
+  resultRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  thumb: { width: 88, height: 62, borderRadius: 6 },
+  itemTitle: { fontSize: 22, fontWeight: '700' },
+  seasonRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingTop: 22, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  epRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  smallBtn: { paddingVertical: 7, paddingHorizontal: 12, borderRadius: 8 },
+  video: { width: '100%', aspectRatio: 16 / 9 },
+  nowRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 10 },
+});

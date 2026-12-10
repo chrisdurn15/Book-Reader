@@ -1902,6 +1902,7 @@ async function searchAnnas(
 
   try {
     // First request captures the Cloudflare challenge cookies so we can replay them.
+    console.log('[annas-debug] uri=', uri);
     const first = await fetch(uri, {
       method: 'GET',
       headers: {
@@ -1911,12 +1912,16 @@ async function searchAnnas(
       signal: controller.signal,
     });
     const firstBody = await first.text();
+    console.log('[annas-debug] firstBody.length=', firstBody.length);
     jar.captureFromDocument(best.url, firstBody);
 
     const parsed = parseAnnasHtml(firstBody, best.url);
+    console.log('[annas-debug] parsed.length=', parsed.length);
     if (parsed.length > 0) {
-      const results = convertAnnasResults(parsed, best.url);
-      annasResolverRef.current = () => results;
+      const results = await convertAnnasResults(parsed, best.url);
+      annasResolverRef.current?.(results);
+      annasResolverRef.current = null;
+      setScraperUrl(null);
       return results;
     }
 
@@ -1940,8 +1945,10 @@ async function searchAnnas(
         const secondBody = await second.text();
         const secondParsed = parseAnnasHtml(secondBody, next.url);
         if (secondParsed.length > 0) {
-          const results = convertAnnasResults(secondParsed, next.url);
-          annasResolverRef.current = () => results;
+          const results = await convertAnnasResults(secondParsed, next.url);
+          annasResolverRef.current?.(results);
+          annasResolverRef.current = null;
+          setScraperUrl(null);
           return results;
         }
       } finally {

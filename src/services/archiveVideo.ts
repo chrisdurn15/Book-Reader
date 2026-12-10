@@ -1,5 +1,6 @@
 // Movies and TV from the Internet Archive: search, episode lists, streaming URLs and downloads.
 import * as FileSystem from 'expo-file-system/legacy';
+import { getRandomUserAgent } from '../constants/network';
 
 export type VideoKind = 'movies' | 'tv';
 
@@ -72,9 +73,14 @@ async function getJson(url: string, ms = 20000): Promise<any> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
   try {
-    const r = await fetch(url, { signal: ctrl.signal });
+    const r = await fetch(url, { signal: ctrl.signal, headers: { Accept: 'application/json', 'User-Agent': getRandomUserAgent() } });
+    const body = await r.text();
     if (!r.ok) throw new Error('Internet Archive returned HTTP ' + r.status + '.');
-    return await r.json();
+    try {
+      return JSON.parse(body);
+    } catch {
+      throw new Error('Internet Archive sent a reply that is not JSON: ' + body.slice(0, 120).replace(/\s+/g, ' '));
+    }
   } finally {
     clearTimeout(t);
   }
@@ -86,26 +92,34 @@ function cleanQuery(q: string): string {
   return q.replace(/[+\-&|!(){}[\]^"~*?:\\/]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-export async function searchVideos(query: string, kind: VideoKind, page = 1): Promise<{ results: VideoResult[]; total: number }> {
+// `info` says what was asked and what came back, so an empty result can be explained on screen.
+export async function searchVideos(
+  query: string,
+  kind: VideoKind,
+  page = 1
+): Promise<{ results: VideoResult[]; total: number; info: string }> {
+  const asked: string[] = [];
   const terms = cleanQuery(query);
   const cols = (kind === 'tv' ? TV_COLLECTIONS : MOVIE_COLLECTIONS).join(' OR ');
   const base = `mediatype:movies AND collection:(${cols}) AND -access-restricted-item:true`;
   const run = async (q: string) => {
     const params = [
       'q=' + encodeURIComponent(q),
-      'fl[]=identifier',
-      'fl[]=title',
-      'fl[]=year',
-      'fl[]=runtime',
-      'fl[]=licenseurl',
-      'sort[]=' + encodeURIComponent('downloads desc'),
+      ...['identifier', 'title', 'year', 'runtime', 'licenseurl'].map((f) => 'fl%5B%5D=' + f),
+      'sort%5B%5D=' + encodeURIComponent('downloads desc'),
       'rows=' + PAGE_SIZE,
       'page=' + page,
       'output=json',
     ].join('&');
-    const json = await getJson('https://archive.org/advancedsearch.php?' + params);
+    const url = 'https://archive.org/advancedsearch.php?' + params;
+    console.log('[videos] search', url);
+    const json = await getJson(url);
+    if (json && json.error) throw new Error('Internet Archive: ' + String(json.error).slice(0, 200));
+    if (!json || !json.response) throw new Error('Internet Archive sent an unexpected reply.');
     const docs: any[] = (json && json.response && json.response.docs) || [];
     const total = Number((json && json.response && json.response.numFound) || 0);
+    asked.push(q.split(' AND ')[0] + ' → ' + total);
+    console.log('[videos] found', total, 'for', q);
     return {
       total,
       results: docs
@@ -121,15 +135,20 @@ export async function searchVideos(query: string, kind: VideoKind, page = 1): Pr
     };
   };
   // With no search words, show the most watched full-length films (or shows) rather than short clips.
-  if (!terms) return run(kind === 'tv' ? base : base.replace(/collection:\([^)]*\)/, 'collection:(feature_films)'));
+  const info = () => 'Searched for "' + terms + '" (typed: "' + query.trim() + '"): ' + asked.join(', ');
+  if (!terms) {
+    const r = await run(kind === 'tv' ? base : base.replace(/collection:\([^)]*\)/, 'collection:(feature_films)'));
+    return { ...r, info: info() };
+  }
   // Title matches are far more precise; fall back to all text when the title finds little.
   const byTitle = await run(`title:(${terms}) AND ${base}`);
-  if (byTitle.total >= 5 || page > 1) return byTitle;
+  if (byTitle.total >= 5 || page > 1) return { ...byTitle, info: info() };
   const byText = await run(`(${terms}) AND ${base}`);
   const seen = new Set(byTitle.results.map((r) => r.id));
   return {
     total: byTitle.total + byText.total,
     results: byTitle.results.concat(byText.results.filter((r) => !seen.has(r.id))),
+    info: info(),
   };
 }
 

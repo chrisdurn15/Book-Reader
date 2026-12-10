@@ -142,9 +142,10 @@ export default function VideosScreen() {
       setResults((prev) => (nextPage === 1 ? r.results : prev.concat(r.results.filter((x) => !prev.some((p) => p.id === x.id)))));
       setTotal(r.total);
       setPage(nextPage);
-      if (nextPage === 1 && r.results.length === 0) setError('Nothing found. Try fewer or different words.');
+      if (nextPage === 1 && r.results.length === 0) setError('Nothing found. Try fewer or different words.\n\n' + r.info);
     } catch (e) {
       if (id !== searchId.current) return;
+      console.log('[videos] search failed', e);
       setError(e instanceof Error && e.name !== 'AbortError' ? e.message : 'Could not reach the Internet Archive.');
     } finally {
       if (id === searchId.current) setLoading(false);

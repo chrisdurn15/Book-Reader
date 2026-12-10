@@ -1349,7 +1349,7 @@ function buildBook(rawPages: RawItem[][], outline: OutlineItem[]): Book {
 // ---- Finding books online ---------------------------------------------------------------
 type SourceKey = 'ia' | 'ol' | 'gutenberg' | 'commons' | 'oapen' | 'doab' | 'google' | 'wikisource' | 'arxiv' | 's2' | 'nasa' | 'libgen' | 'zlibrary' | 'annas';
 type SearchResult = {
-  format?: 'pdf' | 'epub';
+  format?: string;
   key: string;
   source: SourceKey;
   title: string;
@@ -1663,7 +1663,14 @@ function parseArxiv(xml: string): SearchResult[] {
 }
 
 // === LIBGEN ===
-type LibGenRow = { md5: string; title: string; ext: 'pdf' | 'epub'; size: number | null };
+type LibGenRow = {
+  md5: string;
+  title: string;
+  ext: string;
+  size: number | null;
+  author: string;
+  year: string;
+};
 
 function parseLibgenHtml(html: string): LibGenRow[] {
   const rows: LibGenRow[] = [];
@@ -1694,8 +1701,10 @@ function parseLibgenHtml(html: string): LibGenRow[] {
 
     if (!title || title.length < 2) continue;
     
-    const extm = row.match(/\b(pdf|epub)\b/i);
-    const ext = (extm ? extm[1].toLowerCase() : 'pdf') as 'pdf' | 'epub';
+    // LibGen serves many formats (pdf, epub, mobi, azw3, fb2, txt, doc, cbz, djvu, ...).
+    // Match the real extension so the app shows the correct format and filters sensibly.
+    const extm = row.match(/\b(pdf|mobi|epub|mobi|azw3|fb2|txt|doc|docx|cbz|djvu)\b/i);
+    const ext = (extm ? extm[1].toLowerCase() : '') || 'unknown';
     const sizem = row.match(/(\d+(?:\.\d+)?)\s*(MB|KB|GB|B)\b/i);
     let size: number | null = null;
     if (sizem) {
@@ -1703,7 +1712,7 @@ function parseLibgenHtml(html: string): LibGenRow[] {
       const u = sizem[2].toUpperCase();
       size = u === 'GB' ? n * 1e9 : u === 'MB' ? n * 1e6 : u === 'KB' ? n * 1e3 : n;
     }
-    rows.push({ md5, title, ext, size });
+    rows.push({ md5, title, ext, size, author: '', year: '' });
   }
   return rows;
 }
@@ -1730,6 +1739,8 @@ function libgenResult(row: LibGenRow, mirror: string): SearchResult {
         const url = m + '/get.php?md5=' + row.md5;
         try {
           const r = await fetchWithTimeout(url, 8000);
+          // LibGen returns 404 for files that are no longer available; skip those
+          // mirrors and try the next one.
           if (r.ok) return { url, size: row.size };
         } catch {
           // try next mirror

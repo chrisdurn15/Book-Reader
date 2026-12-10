@@ -2031,9 +2031,10 @@ async function findAnnasMirror(
     try {
       // Use the real query (not a benign ping) so we validate the mirror actually
       // serves book results. Anna's Archive's `__ping__` endpoint returns a 200 with
-      // no challenge, but matches zero results — a mirror could pass that check yet
-      // yield nothing. Encouraging the search response takes longer, which is fine
-      // given the app's long runtime budget.
+      // no challenge but matches zero results, so a mirror could pass that check yet
+      // yield nothing. We therefore reject both challenge pages AND tiny/stub responses
+      // (e.g. a dead mirror that only serves ~1KB) so the app only ever uses a mirror
+      // that actually returns book results.
       const res = await fetch(`${entry.url}/search?q=${encodeURIComponent(query)}&display=table`, {
         method: 'GET',
         headers: {
@@ -2044,6 +2045,10 @@ async function findAnnasMirror(
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = await res.text();
+      // Reject tiny/stub responses. A dead mirror (e.g. a parked domain) may return a
+      // small, non-challenge HTML page that matches zero book links. We require a real
+      // search payload so the picked mirror actually serves results.
+      if (body.length < 8_000) continue;
       if (isChallenge(body)) continue;
       clearTimeout(timeout);
       return entry;

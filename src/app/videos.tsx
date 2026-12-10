@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Image, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { useEventListener } from 'expo';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
@@ -11,9 +12,11 @@ import {
   formatDuration,
   formatSize,
   loadSaved,
+  loadVideoPrefs,
   loadVideoItem,
   queueDownloads,
   savedUri,
+  saveVideoPrefs,
   searchVideos,
   subscribeDownloads,
   type DownloadState,
@@ -25,6 +28,7 @@ import {
 } from '../services/archiveVideo';
 
 type Tab = VideoKind | 'saved';
+type Track = { key: string; title: string; uri: string };
 const TABS: { key: Tab; label: string }[] = [
   { key: 'movies', label: 'Movies' },
   { key: 'tv', label: 'TV shows' },
@@ -57,8 +61,52 @@ export default function VideosScreen() {
   const [itemError, setItemError] = useState('');
   const [descOpen, setDescOpen] = useState(false);
 
-  const [nowPlaying, setNowPlaying] = useState<{ key: string; title: string } | null>(null);
+  // What is playing, and the episodes around it so the next one can start by itself.
+  const [playlist, setPlaylist] = useState<{ tracks: Track[]; index: number } | null>(null);
+  const nowPlaying = playlist ? playlist.tracks[playlist.index] : null;
+  const hasNext = !!playlist && playlist.index + 1 < playlist.tracks.length;
+  const [autoplay, setAutoplay] = useState(true);
   const player = useVideoPlayer(null);
+  // Set when a new video should start as soon as it has loaded; a play() sent while it is
+  // still loading can be dropped.
+  const wantPlay = useRef(false);
+
+  useEventListener(player, 'statusChange', ({ status }) => {
+    if (status === 'readyToPlay' && wantPlay.current) {
+      wantPlay.current = false;
+      player.play();
+    }
+  });
+
+  useEffect(() => {
+    let alive = true;
+    loadVideoPrefs().then((p) => alive && setAutoplay(p.autoplay));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  function toggleAutoplay(on: boolean) {
+    setAutoplay(on);
+    void saveVideoPrefs({ autoplay: on });
+  }
+
+  // When an episode ends, start the next one. This runs as a native listener, so it also works in
+  // fullscreen on Android, where the rest of the JavaScript is paused; replace() is used there because
+  // it starts loading without waiting on a promise.
+  useEventListener(player, 'playToEnd', () => {
+    if (!autoplay || !playlist || playlist.index + 1 >= playlist.tracks.length) return;
+    const index = playlist.index + 1;
+    const next = playlist.tracks[index];
+    setPlaylist({ tracks: playlist.tracks, index });
+    wantPlay.current = true;
+    if (Platform.OS === 'android') {
+      player.replace(next.uri, true);
+      player.play();
+    } else {
+      player.replaceAsync(next.uri).then(() => player.play(), () => setPlaylist(null));
+    }
+  });
 
   const [dl, setDl] = useState<Record<string, DownloadState>>(downloadStates());
   const [saved, setSaved] = useState<SavedVideo[]>([]);
@@ -136,26 +184,45 @@ export default function VideosScreen() {
     setItemLoading(false);
   }
 
-  async function play(key: string, title: string, uri: string) {
-    setNowPlaying({ key, title });
+  async function play(tracks: Track[], index: number) {
+    setPlaylist({ tracks, index });
+    wantPlay.current = true;
     try {
-      await player.replaceAsync(uri);
+      await player.replaceAsync(tracks[index].uri);
       player.play();
     } catch (e) {
-      setNowPlaying(null);
+      setPlaylist(null);
       Alert.alert('Could not play this video', e instanceof Error ? e.message : String(e));
     }
   }
 
   function playEpisode(ep: Episode) {
-    const local = savedByKey.get(ep.key);
-    const name = [epLabel(ep.season, ep.episode), ep.title].filter(Boolean).join(' · ');
-    void play(ep.key, name, local ? savedUri(local) : ep.url);
+    if (!item) return;
+    // Downloaded episodes play from the phone, the rest stream.
+    const tracks = item.episodes.map((e) => {
+      const local = savedByKey.get(e.key);
+      return { key: e.key, title: [epLabel(e.season, e.episode), e.title].filter(Boolean).join(' · '), uri: local ? savedUri(local) : e.url };
+    });
+    void play(tracks, Math.max(0, tracks.findIndex((t) => t.key === ep.key)));
+  }
+
+  function playSaved(v: SavedVideo) {
+    // The other downloaded episodes of the same show, in episode order.
+    const same = saved
+      .filter((x) => x.itemId === v.itemId)
+      .sort((a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0) || a.added - b.added);
+    const tracks = same.map((x) => ({
+      key: x.key,
+      title: [epLabel(x.season, x.episode), x.title || x.itemTitle].filter(Boolean).join(' · '),
+      uri: savedUri(x),
+    }));
+    void play(tracks, Math.max(0, tracks.findIndex((t) => t.key === v.key)));
   }
 
   function stopPlaying() {
+    wantPlay.current = false;
     player.pause();
-    setNowPlaying(null);
+    setPlaylist(null);
   }
 
   function confirmDownload(eps: Episode[], label: string) {
@@ -185,6 +252,12 @@ export default function VideosScreen() {
         style: 'destructive',
         onPress: () => {
           if (nowPlaying?.key === v.key) stopPlaying();
+          else if (playlist) {
+            // Drop it from the episodes still to come.
+            const tracks = playlist.tracks.filter((t) => t.key !== v.key);
+            const index = tracks.findIndex((t) => t.key === nowPlaying?.key);
+            setPlaylist(index >= 0 ? { tracks, index } : null);
+          }
           void deleteSaved(v.key);
         },
       },
@@ -232,6 +305,15 @@ export default function VideosScreen() {
           <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16 }}>Close</Text>
         </Pressable>
       </View>
+      {playlist && playlist.tracks.length > 1 && (
+        <View style={[styles.nowRow, { backgroundColor: theme.bar, paddingTop: 0 }]}>
+          <Text numberOfLines={1} style={{ flex: 1, color: theme.muted, fontSize: 13 }}>
+            {hasNext ? 'Next: ' + playlist.tracks[playlist.index + 1].title : 'Last episode'}
+          </Text>
+          <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Autoplay next</Text>
+          <Switch value={autoplay} onValueChange={toggleAutoplay} />
+        </View>
+      )}
     </View>
   );
 
@@ -321,7 +403,7 @@ export default function VideosScreen() {
   function renderSaved({ item: v }: { item: SavedVideo }) {
     const playing = nowPlaying?.key === v.key;
     return (
-      <Pressable onPress={() => void play(v.key, [epLabel(v.season, v.episode), v.title || v.itemTitle].filter(Boolean).join(' · '), savedUri(v))} style={[styles.epRow, { borderColor: theme.muted + '22' }]}>
+      <Pressable onPress={() => playSaved(v)} style={[styles.epRow, { borderColor: theme.muted + '22' }]}>
         <View style={{ flex: 1, paddingRight: 10 }}>
           <Text numberOfLines={2} style={{ color: theme.text, fontWeight: playing ? '800' : '600', fontSize: 15 }}>
             {(playing ? '▶ ' : '') + [epLabel(v.season, v.episode), v.title].filter(Boolean).join(' · ')}

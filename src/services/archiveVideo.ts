@@ -284,6 +284,23 @@ async function writeSaved(list: SavedVideo[]) {
   emit();
 }
 
+const prefsFile = (FileSystem.documentDirectory ?? '') + 'video-prefs.json';
+export type VideoPrefs = { autoplay: boolean };
+
+export async function loadVideoPrefs(): Promise<VideoPrefs> {
+  try {
+    const info = await FileSystem.getInfoAsync(prefsFile);
+    if (info.exists) return { autoplay: true, ...JSON.parse(await FileSystem.readAsStringAsync(prefsFile)) };
+  } catch {}
+  return { autoplay: true };
+}
+
+export async function saveVideoPrefs(prefs: VideoPrefs) {
+  try {
+    await FileSystem.writeAsStringAsync(prefsFile, JSON.stringify(prefs));
+  } catch {}
+}
+
 export function savedUri(v: SavedVideo): string {
   return videoDir + v.file;
 }

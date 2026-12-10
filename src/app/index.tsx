@@ -1689,16 +1689,19 @@ function parseLibgenHtml(html: string): LibGenRow[] {
     
     while ((a = anchorRe.exec(row)) !== null) {
       const href = a[1];
-      const text = stripHtml(a[2]).trim();
-      
-      // Skip download links and mirror labels
+      let text = stripHtml(a[2]).trim();
+
+      // Skip tooltip / data-attribute anchors that only carry metadata.
+      if (href.includes('data-toggle') || href.includes('data-placement') || href.includes('data-html')) continue;
+      // Skip mirror labels and download links.
+      if (/^(libgen(\.\w+)?|library\.lol|libgen\.gs|libgen\.pm|libgen\.is|libgen\.rs|libgen\.li|libgen\.lc|libgen\.vg|libgen\.la|libgen\.bz|libgen\.gl|libgen\.st|cdn|torrent|torrents|magzdb|nexus|1lib|z-lib|zlibrary)$/.test(text)) continue;
       if (/\/(get\.php|ads\.php|torrents?\.php|\/main\/)/i.test(href)) continue;
-      if (/^(libgen(\.[a-z]+)?|library\.lol|libgen\.gs|libgen\.pm|libgen\.is|libgen\.rs|libgen\.li|libgen\.lc|libgen\.vg|libgen\.la|libgen\.bz|libgen\.gl|libgen\.st|cdn|torrent|torrents|magzdb|nexus|1lib|z-lib|zlibrary)$/i.test(text)) continue;
-      if (href.includes('md5=') && text.length > title.length) {
+
+      // First clean anchor text is the title; prefer the one containing md5=.
+      if (!title || href.includes('md5=') && text.length > title.length) {
         title = text;
       }
     }
-
     if (!title || title.length < 2) continue;
     
     // LibGen serves many formats (pdf, epub, mobi, azw3, fb2, txt, doc, cbz, djvu, ...).
@@ -1799,7 +1802,7 @@ async function searchLibgen(q: string): Promise<SearchResult[]> {
   try {
     const url =
       base + '/index.php?req=' + encodeURIComponent(words.join(' ')) +
-      '&columns[]=t&columns[]=a&objects[]=f&open=0&res=25&view=simple&phrase=1';
+      '&columns[]=t&columns[]=a&objects[]=f&open=0&res=25&view=simple&phrase=1&display=table';
     const UA = getRandomUserAgent();
     const html = await getTextWithUA(url, UA);
 

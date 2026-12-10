@@ -270,6 +270,38 @@ network (all mirrors share the same structure):
 - Full pipeline verified end-to-end against the live network: mirror discovery → 131 KB fetch →
   20 results parsed → 20 app-format results. TypeScript still compiles clean.
 
-**TODO if direct downloads stay gated:** implement a WebView-rendered detail page that captures the
-real download button href (which *may* still resolve to a live upstream mirror in some cases) OR
-revert to probing the old `/md5/<id>` route.
+**DOWNLOAD FINDINGS (verified 2025-08-09) — direct downloads are currently gated:**
+
+Probed every candidate route on the live network:
+
+- `/md5/<id>` → **404** (no more md5 endpoints)
+- `/download/<id>` → **404** (no more download route)
+- `/books/<id>-<slug>-<id>` detail page → **200**, but **every download button links to `/account`**:
+  - "Log in to access downloads"
+  - "Fast Partner Server #1..#10" — **all 10 partner-mirror buttons route through the account/membership flow**
+  - Detail text: "direct file delivery here is still being finalized. The buttons below intentionally route through the account or membership flow for now."
+- Detail page DOES expose useful metadata in the `book-panel-overview` tab (hidden in static HTML, loaded by the SPA):
+  - Format (e.g. `EPUB`), Approx. size, Year, Source, Views
+  - JSON-LD has `bookFormat`, `datePublished`, `inLanguage`, `image` (ISBN cover)
+
+**RECOMMENDATION — WebView-rendered detail page (the only viable path):**
+
+Direct file URLs do not exist today, and the `/download/<id>` route is gone. The alternative
+options are worse:
+
+1. **`/md5/<id>` and `/download/<id>` are dead** (404). Do NOT revert to them.
+2. **Account/membership flow** requires a real login (CORS blocks headless fetch) — not usable.
+3. **WebView rendering the detail page** is the only option that:
+   - Can capture the real download button href once "file delivery is finalized" (it may still
+     resolve to a live upstream mirror in some cases)
+   - Can drive the SPA's account/membership flow to reach the actual file endpoint
+   - Reuses the existing cookie-scoped WebView session already built in `mirror-engine.ts`
+
+**Action:** route download requests through the hidden WebView (cookie-pass) to the detail page,
+wait for SPA hydration, and capture the real download button href from the rendered DOM. Until the
+"finalized" direct-delivery route exists, downloads will resolve to the detail page and surface an
+"account required" state to the user. Flag this as a hard dependency on the upstream site finishing
+file delivery.
+
+**Metadata fallback (works today):** parse the `book-panel-overview` tab + JSON-LD for format,
+year, language, cover image, so the UI can still show format/size/year even without a live file URL.

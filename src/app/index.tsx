@@ -1877,6 +1877,7 @@ async function searchZlibrary(q: string): Promise<SearchResult[]> {
 import { isChallengePage } from '@/services/annas-archive/mirror-engine';
 import { CookieJar } from '@/services/annas-archive/cookie-jar';
 import { parseAnnasHtml, type SearchResult as AnnasSearchResult } from '@/services/annas-archive/annas-search-service';
+import { fetchDetailMetadata, type DetailMetadata } from '@/services/annas-archive/detail-metadata';
 
 async function searchAnnas(
   q: string,
@@ -1998,6 +1999,18 @@ async function convertAnnasResults(
     });
   }
   return results;
+}
+
+/**
+ * Fetch per-book metadata (format / year / language / cover / size) from the
+ * detail page. This works today even though the direct download is currently
+ * account-gated, so the results list can show real format/size/year info.
+ */
+export async function fetchAnnasMetadata(
+  bookId: string,
+  baseUrl: string,
+): Promise<DetailMetadata> {
+  return fetchDetailMetadata(bookId, baseUrl);
 }
 
 async function findAnnasMirror(entries: typeof ANNA_MIRRORS): Promise<MirrorEntry | null> {
@@ -3057,10 +3070,23 @@ export default function ReaderScreen() {
     }
     
     if (r.source === 'annas') {
-       const url = (await r.getUrl()).url;
-       Linking.openURL(url);
-       setDl((d) => ({ ...d, [r.key]: { pct: 100 } }));
-       return;
+      const baseUrl = r.detail[0].match(/annas-archive\.\w+/i)?.[0] ?? 'https://annas-archive.is';
+      const id = r.key.split(':')[1];
+      // Fetch metadata (format/year/cover) from the detail page — works today.
+      try {
+        const meta = await fetchAnnasMetadata(id, baseUrl);
+        if (meta.format && meta.format !== 'unknown') r.format = meta.format === 'EPUB' ? 'epub' : 'pdf';
+        if (meta.cover) r.cover = meta.cover;
+        if (meta.year) r.year = String(meta.year);
+      } catch {
+        /* ignore metadata fetch */
+      }
+      // Direct delivery is currently account-gated; open the detail page so the
+      // WebView can render the real download button once file delivery is finalized.
+      const url = `${baseUrl}/books/${id}`;
+      Linking.openURL(url);
+      setDl((d) => ({ ...d, [r.key]: { pct: 100 } }));
+      return;
     }
 
     let dest = '';

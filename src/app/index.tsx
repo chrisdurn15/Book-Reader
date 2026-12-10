@@ -1885,11 +1885,11 @@ async function searchAnnas(
   annasResolverRef: React.MutableRefObject<((results: SearchResult[]) => void) | null>
 ): Promise<SearchResult[]> {
   const words = cleanQuery(q);
-  if (!words.length) return [];
+  if (words.length === 0) return [];
   const text = words.join(' ');
 
   const jar = new CookieJar();
-  const best = await findAnnasMirror(ANNA_MIRRORS);
+  const best = await findAnnasMirror(ANNA_MIRRORS, text);
   if (!best) {
     setScraperUrl(null);
     annasResolverRef.current = null;
@@ -1927,7 +1927,7 @@ async function searchAnnas(
 
     // Challenge page — try the next mirror.
     setScraperUrl(null);
-    const next = await findAnnasMirror(ANNA_MIRRORS);
+    const next = await findAnnasMirror(ANNA_MIRRORS, text);
     if (next && next.url !== best.url) {
       const nextUri = `${next.url}/search?q=${encodeURIComponent(text)}&display=table`;
       const controller2 = new AbortController();
@@ -2020,13 +2020,21 @@ export async function fetchAnnasMetadata(
   return fetchDetailMetadata(bookId, baseUrl);
 }
 
-async function findAnnasMirror(entries: typeof ANNA_MIRRORS): Promise<MirrorEntry | null> {
+async function findAnnasMirror(
+  entries: typeof ANNA_MIRRORS,
+  query: string,
+): Promise<MirrorEntry | null> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
   let lastErr: unknown = null;
   for (const entry of entries) {
     try {
-      const res = await fetch(`${entry.url}/search?q=__ping__&display=table`, {
+      // Use the real query (not a benign ping) so we validate the mirror actually
+      // serves book results. Anna's Archive's `__ping__` endpoint returns a 200 with
+      // no challenge, but matches zero results — a mirror could pass that check yet
+      // yield nothing. Encouraging the search response takes longer, which is fine
+      // given the app's long runtime budget.
+      const res = await fetch(`${entry.url}/search?q=${encodeURIComponent(query)}&display=table`, {
         method: 'GET',
         headers: {
           'User-Agent': 'Mozilla/5.0 (compatible; BookReader/1.0)',
@@ -2035,8 +2043,8 @@ async function findAnnasMirror(entries: typeof ANNA_MIRRORS): Promise<MirrorEntr
         signal: controller.signal,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const text = await res.text();
-      if (isChallenge(text)) continue;
+      const body = await res.text();
+      if (isChallenge(body)) continue;
       clearTimeout(timeout);
       return entry;
     } catch (err) {

@@ -3,6 +3,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { getRandomUserAgent } from '../constants/network';
 
 export type VideoKind = 'movies' | 'tv';
+export type SearchMode = 'title' | 'text';
 
 export type VideoResult = {
   id: string;
@@ -96,8 +97,10 @@ function cleanQuery(q: string): string {
 export async function searchVideos(
   query: string,
   kind: VideoKind,
-  page = 1
-): Promise<{ results: VideoResult[]; total: number; info: string }> {
+  page = 1,
+  // Which query later pages continue: the title search, or the all-text search it fell back to.
+  mode: SearchMode = 'title'
+): Promise<{ results: VideoResult[]; total: number; info: string; mode: SearchMode }> {
   const asked: string[] = [];
   const terms = cleanQuery(query);
   const cols = (kind === 'tv' ? TV_COLLECTIONS : MOVIE_COLLECTIONS).join(' OR ');
@@ -138,17 +141,24 @@ export async function searchVideos(
   const info = () => 'Searched for "' + terms + '" (typed: "' + query.trim() + '"): ' + asked.join(', ');
   if (!terms) {
     const r = await run(kind === 'tv' ? base : base.replace(/collection:\([^)]*\)/, 'collection:(feature_films)'));
-    return { ...r, info: info() };
+    return { ...r, info: info(), mode: 'title' };
+  }
+  if (page > 1) {
+    const r = await run(mode === 'text' ? `(${terms}) AND ${base}` : `title:(${terms}) AND ${base}`);
+    return { ...r, info: info(), mode };
   }
   // Title matches are far more precise; fall back to all text when the title finds little.
   const byTitle = await run(`title:(${terms}) AND ${base}`);
-  if (byTitle.total >= 5 || page > 1) return { ...byTitle, info: info() };
+  if (byTitle.total >= 5) return { ...byTitle, info: info(), mode: 'title' };
   const byText = await run(`(${terms}) AND ${base}`);
   const seen = new Set(byTitle.results.map((r) => r.id));
+  const results = byTitle.results.concat(byText.results.filter((r) => !seen.has(r.id)));
   return {
-    total: byTitle.total + byText.total,
-    results: byTitle.results.concat(byText.results.filter((r) => !seen.has(r.id))),
+    // The all-text matches include the title matches, so its count is the real total.
+    total: Math.max(results.length, byText.total),
+    results,
     info: info(),
+    mode: 'text',
   };
 }
 

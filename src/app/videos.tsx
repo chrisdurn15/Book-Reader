@@ -23,6 +23,7 @@ import {
   type Episode,
   type SavedVideo,
   type VideoItem,
+  type SearchMode,
   type VideoKind,
   type VideoResult,
 } from '../services/archiveVideo';
@@ -52,6 +53,7 @@ export default function VideosScreen() {
   const [results, setResults] = useState<VideoResult[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
+  const [mode, setMode] = useState<SearchMode>('title');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const searchId = useRef(0);
@@ -137,11 +139,12 @@ export default function VideosScreen() {
 
   async function fetchResults(id: number, kind: VideoKind, q: string, nextPage: number) {
     try {
-      const r = await searchVideos(q, kind, nextPage);
+      const r = await searchVideos(q, kind, nextPage, mode);
       if (id !== searchId.current) return;
       setResults((prev) => (nextPage === 1 ? r.results : prev.concat(r.results.filter((x) => !prev.some((p) => p.id === x.id)))));
       setTotal(r.total);
       setPage(nextPage);
+      setMode(r.mode);
       if (nextPage === 1 && r.results.length === 0) setError('Nothing found. Try fewer or different words.\n\n' + r.info);
     } catch (e) {
       if (id !== searchId.current) return;
@@ -155,6 +158,8 @@ export default function VideosScreen() {
   // Show the most watched films until the person searches.
   useEffect(() => {
     void fetchResults(++searchId.current, 'movies', '', 1);
+    // Runs once, on opening the screen.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function selectTab(next: Tab) {

@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
-import { FmhyWebViewHost, resolveFmhyStream } from '../services/videoSearch/fmhyWebView';
+import { FmhyWebViewHost, forgetFmhyStream, resolveFmhyStream } from '../services/videoSearch/fmhyWebView';
 import { type VideoSource } from '../services/videoSearch/fmhy';
 import {
   cancelDownload,
@@ -152,8 +152,10 @@ export default function VideosScreen() {
       player.play();
     }
     // A stream read out of a site can still be refused by its CDN (expired signature, hotlink
-    // check). The site's own page is then the only thing left that plays it.
+    // check). Drop the remembered URL so the next attempt reads a fresh one, and show the site's
+    // own page meanwhile, since that is the only thing left that plays it.
     if (status === 'error' && nowPlaying?.needsStream && !webPage) {
+      forgetFmhyStream(nowPlaying.uri);
       setWantPlay(false);
       setResolving('');
       setWebState('loading');

@@ -653,6 +653,11 @@ export async function searchFmhyOnDevice(
 // Streams already read out of a page, so replaying an episode does not load the site again.
 const resolvedStreams = new Map<string, ResolvedStream>();
 
+/** Drops a remembered stream, so the next play reads a fresh one. */
+export function forgetFmhyStream(pageUrl: string): void {
+  resolvedStreams.delete(pageUrl);
+}
+
 /**
  * Turns a frontside player page into a stream the app's own player can open. This runs in the
  * hidden browser: the page is loaded, the person ticks a human check if the site asks for one, the

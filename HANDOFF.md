@@ -239,12 +239,14 @@ Also note: PowerShell mangles backticks and `$` in inline JS — write script fi
    `[fmhy] stream is playing`) — the CDN does honour `VideoSource.headers` for segments. S12 E2 later
    played from a different CDN (`a2.whysosigmabro.cfd`), so the captured URL is not always a `.m3u8`
    *path*: it can be an API URL whose `seg=` parameter names the playlist.
-2. **Broken episodes are the remaining problem, and they are the sites', not the app's.** S1E6, S2E1,
-   S2E2 never found a source on arrowtv while S12E2 did, and the player itself said "No working
-   sources found". The app now (a) retries the player once, (b) tries the same episode on every ranked
-   frontside, (c) says which sites it checked instead of opening a page that cannot play. **The phone
-   has only been shown the old three-site version**; the wide hunt is verified with Playwright. Look for
-   `looking for show <id> on …`, one line per site, then `played it:` or `no other site has show <id>`.
+2. **Episodes a site cannot serve: one was found, and the app now looks for it.** `ghostflix.st` plays
+   Red Dwarf S1E6 (`FRONTSIDE-MINING.md`), so the app has a working path for the case that started
+   this — capture fails on arrowtv → learned/seeded template pass → ghostflix plays. **None of this is
+   confirmed on the phone yet**; the log to read is `looking for show <id> on …`, then either
+   `Trying its known route <url>` → `played it:`, or one line per site ending in
+   `no other site has show <id>`. What is still missing is *coverage*: of 43 curated sites only one
+   plays this episode, so a different broken episode may still have nowhere to go. That is the honest
+   state of the catalogue, not a bug in the resolver.
 3. **Season browsing: done** (see step 0), verified with Playwright, **not yet seen on the phone**. A
    long show (Red Dwarf: 73 rows) is one scroll now; if the list feels slow, `allEpisodes()` fetches
    every season eagerly and could be made lazy per season.

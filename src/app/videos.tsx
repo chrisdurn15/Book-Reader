@@ -746,8 +746,6 @@ export default function VideosScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg, paddingTop: insets.top }}>
-      {/* Hidden browser that runs the frontsideo DOM scripts on device (iOS + Android only). */}
-      {Platform.OS !== 'web' ? <FmhyWebViewHost /> : null}
       <View style={styles.header}>
         <Pressable onPress={() => (showingItem ? closeItem() : router.back())} hitSlop={12}>
           <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>‹ {showingItem ? 'Results' : 'Books'}</Text>
@@ -924,6 +922,10 @@ export default function VideosScreen() {
           />
         </View>
       ) : null}
+
+      {/* Hidden browser that runs the frontsideo DOM scripts on device (iOS + Android only). It is
+          last so that the panel it shows for a human check is drawn over the list, not under it. */}
+      {Platform.OS !== 'web' ? <FmhyWebViewHost /> : null}
     </View>
   );
 }

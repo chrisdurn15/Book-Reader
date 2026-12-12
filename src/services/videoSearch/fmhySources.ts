@@ -29,7 +29,9 @@ const BLOCKED = [
 
 const cacheFile = (FileSystem.documentDirectory ?? '') + 'fmhy-sources.json';
 
-type Cache = { at: number; sites: Frontside[] };
+// Bump when the ordering logic changes so an old cache cannot keep a stale order alive.
+const CACHE_VERSION = 2;
+type Cache = { v?: number; at: number; sites: Frontside[] };
 
 let memory: Cache | null = null;
 
@@ -123,6 +125,8 @@ async function readCache(): Promise<Cache | null> {
     if (!info.exists) return null;
     const raw = JSON.parse(await FileSystem.readAsStringAsync(cacheFile)) as Cache;
     if (!raw || !Array.isArray(raw.sites) || raw.sites.length === 0) return null;
+    // Written before ranking existed, or by an older ranking: rebuild it.
+    if (raw.v !== CACHE_VERSION) return null;
     if (Date.now() - Number(raw.at) > TTL_MS) return null;
     memory = raw;
     return raw;
@@ -213,7 +217,7 @@ export async function getFrontsides(): Promise<Frontside[]> {
   const discovered = await discover();
   const sites = await rank(merge(discovered, FRONTSIDES));
   console.log('[fmhy] sources: ' + (discovered.length ? discovered.map((s) => s.domain).join(', ') : 'bundled only'));
-  await writeCache({ at: Date.now(), sites });
+  await writeCache({ v: CACHE_VERSION, at: Date.now(), sites });
   return sites;
 }
 

@@ -57,17 +57,34 @@ function sameSite(a: string, b: string): boolean {
   return a === b || a.endsWith('.' + b) || b.endsWith('.' + a);
 }
 
-type PlayerProbe = { video: boolean; playing: boolean; ready: number; frames: number; text: string };
+type PlayerProbe = {
+  video: boolean;
+  playing: boolean;
+  ready: number;
+  frames: number;
+  text: string;
+  needsVerify: boolean;
+  verified: boolean;
+};
 
 // Runs inside the in-app player page to answer "is this source actually working?".
 // A same-origin player exposes its <video>, which is the real signal. Embed providers put the video
-// in a cross-origin iframe we cannot inspect, so `frames` is all we get for those.
+// in a cross-origin iframe we cannot inspect, so `frames` is all we get for those. `needsVerify`
+// spots a Cloudflare Turnstile / captcha token that the person still has to tick.
 const PLAYER_PROBE_JS = `() => {
   const vids = Array.from(document.querySelectorAll('video'));
   const playing = vids.some((v) => !v.paused && v.currentTime > 0.25);
   const ready = vids.reduce((n, v) => Math.max(n, v.readyState | 0), 0);
   const text = (document.body ? document.body.innerText : '').slice(0, 600).toLowerCase();
-  return { video: vids.length > 0, playing, ready, frames: document.querySelectorAll('iframe').length, text };
+  const token = document.querySelector('input[name="cf-turnstile-response"], input[name="cap-token"]');
+  const verified = !!(token && String(token.value || '').length > 0);
+  const widget = verified ? null : document.querySelector(
+    'iframe[src*="challenges.cloudflare.com"], .cf-turnstile, [id*="cf-turnstile"], input[name="cf-turnstile-response"], input[name="cap-token"]'
+  );
+  return {
+    video: vids.length > 0, playing, ready, frames: document.querySelectorAll('iframe').length, text,
+    needsVerify: !!widget, verified,
+  };
 }`;
 
 // How long a source gets before it is treated as stuck. Embeds we cannot inspect get longer.
@@ -117,7 +134,7 @@ export default function VideosScreen() {
   // in-app WebView instead of the native player.
   const [webPage, setWebPage] = useState<string | null>(null);
   // Whether the current web source ever started playing; drives the fallback to the next source.
-  const [webState, setWebState] = useState<'loading' | 'playing' | 'stalled'>('loading');
+  const [webState, setWebState] = useState<'loading' | 'playing' | 'stalled' | 'verify'>('loading');
   const playerWebRef = useRef<WebView<{}>>(null);
   const probeSeq = useRef(0);
   const probeWaiters = useRef(new Map<string, (state: PlayerProbe | null) => void>());
@@ -205,9 +222,10 @@ export default function VideosScreen() {
     if (!webPage) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const startedAt = Date.now();
+    let startedAt = Date.now();
     let sawFrame = false;
     let settled = false;
+    let verifying = false;
     setWebState('loading');
 
     const check = async () => {
@@ -215,6 +233,22 @@ export default function VideosScreen() {
       const state = await probePlayer();
       if (cancelled || settled) return;
       if (state) {
+        // A captcha is not a stalled source: pause the budget, prompt the person, and keep watching
+        // for the token so playback continues by itself once the check is ticked.
+        if (state.needsVerify) {
+          if (!verifying) {
+            verifying = true;
+            setWebState('verify');
+          }
+          startedAt = Date.now();
+          timer = setTimeout(() => void check(), 900);
+          return;
+        }
+        if (verifying) {
+          verifying = false;
+          startedAt = Date.now();
+          setWebState('loading');
+        }
         // A running <video> is proof the source works; data buffered (readyState >= 2) is enough
         // even when autoplay was blocked.
         if (state.playing || (state.video && state.ready >= 2)) {
@@ -778,6 +812,8 @@ export default function VideosScreen() {
             </Text>
             {webState === 'loading' ? (
               <Text style={{ color: theme.muted, fontSize: 12 }}>Loading…</Text>
+            ) : webState === 'verify' ? (
+              <Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>Tick the check ✓</Text>
             ) : webState === 'stalled' ? (
               <Text style={{ color: theme.muted, fontSize: 12 }}>No source started</Text>
             ) : null}

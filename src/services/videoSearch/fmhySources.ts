@@ -140,6 +140,18 @@ async function writeCache(cache: Cache): Promise<void> {
   }
 }
 
+// Sites that work well go first; ones we know are captcha-gated or dead go last. Everything else
+// keeps fmhy's own ordering.
+const PREFERRED = ['movy.sx', 'shuttletv.pk'];
+const DEPRIORITIZED = ['catflix.mov'];
+
+function preferenceRank(site: Frontside): number {
+  const host = site.domain.toLowerCase();
+  if (PREFERRED.includes(host)) return PREFERRED.indexOf(host);
+  if (DEPRIORITIZED.includes(host)) return 900;
+  return 100;
+}
+
 function merge(discovered: Frontside[], bundled: Frontside[]): Frontside[] {
   const out: Frontside[] = [];
   const seen = new Set<string>();
@@ -148,7 +160,7 @@ function merge(discovered: Frontside[], bundled: Frontside[]): Frontside[] {
     seen.add(site.domain);
     out.push(site);
   }
-  return out;
+  return out.sort((a, b) => preferenceRank(a) - preferenceRank(b));
 }
 
 /**

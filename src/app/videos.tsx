@@ -128,7 +128,12 @@ export default function VideosScreen() {
   // the hook order stays stable, and a no-op handles the web build where the module is undefined.
   const BootLauncher = requireOptionalNativeModule('fmhy-extractor-launcher');
   const report = (payload: any) => fmhyReport('ready' in payload && (payload as { ok?: boolean }).ok ? 'ready' : 'error', (payload as { error?: string }).error || '');
-  useEventListener(BootLauncher, 'FMHY_READY', BootLauncher ? report : () => {});
+  // requireOptionalNativeModule returns null on native when the module isn't compiled, and
+  // useEventListener calls eventEmitter.addListener(...) unconditionally, so passing null crashes
+  // ("Cannot read property 'addListener' of null"). Pass a null-safe emitter so the listener only
+  // fires when the BootLauncher actually exists; the hint stays until the ready payload arrives.
+  const NOOP_EMITTER: { addListener: () => { remove: () => void } } = { addListener: () => ({ remove: () => {} }) };
+  useEventListener(BootLauncher ?? NOOP_EMITTER, 'FMHY_READY', report);
   
 
   useEffect(() => {

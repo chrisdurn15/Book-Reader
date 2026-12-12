@@ -23,10 +23,10 @@ and the app does not need it.
 Last commits (newest first):
 
 ```
+59a937e fix(video): check every ranked site, and say what each one answered
 c751def feat(video): look for an episode on another site before falling back
 cff9666 feat(video): list every season, and retry a player that found no source
 7deefb6 docs: record the phone result, the backends, and the season API in the handoff
-34e1f97 feat(video): log the captured-stream path for the phone
 ```
 
 - `npx tsc --noEmit` clean; `npx expo lint` adds no new findings (one pre-existing `WebView<{}>` warning
@@ -70,10 +70,16 @@ then the video plays in `expo-video`. The in-app WebView overlay is only a fallb
    `/tv/<tmdbId>` (then `/series/<tmdbId>`) is opened directly — no search. The page must name the show
    (`titleMatches`), must list the same season/episode (`seasonEpisode`), and its player must not be the
    one that just failed (`triedPlayers`, so a clone sharing `player.cinezo.live` is dropped in seconds).
-   Bounded to `ALTERNATIVE_SITES = 3`, `bridge.load(url, 12000)`, a 40s deadline and a `stopped()`
-   callback so tapping another episode ends it at once. A win is remembered under both page URLs.
-   **Verified with Playwright only** (cinezo.st is skipped as the shared player; flystream has the
-   episode but only a trailer) — not yet seen on the phone.
+   **All** ranked sites are candidates, bounded by `ALTERNATIVE_BUDGET_MS = 75000` and a `stopped()`
+   callback, not by a count, and the resolving row names the site being tried. A win is remembered
+   under both page URLs. Two rules that took a phone log to get right: a page that answers with a human
+   check must have it passed (otherwise every Cloudflare site looks empty), and a 404-looking page means
+   "try this site's other show route" while a real page for a different show means the site has no such
+   routes at all. Every outcome is logged (`no show page at …`, `opened "…", not "…"`,
+   `has the show but not S1 E6`, `its player had nothing either`) — a silent `continue` is what made the
+   phone log claim only one site had been tried.
+   **Verified with Playwright only**, and `resolveFmhyStreamElsewhere` can surface the human-check panel
+   mid-hunt on a protected site.
 
 0. **Seasons** (`allEpisodes` in `fmhyWebView.tsx`): the TMDB-backed frontsides keep their episode data
    in JSON on their own origin — `/api/tv-seasons?id=<tmdbId>` and `/api/tv-episodes?id=<tmdbId>&season=<n>`
@@ -102,16 +108,23 @@ then the video plays in `expo-video`. The in-app WebView overlay is only a fallb
   headless Chromium). **So a silent embed means that site has nothing for that episode right now** —
   its own watch page will show the same "no working sources", which is why the in-app browser is not
   a fallback worth taking silently.
-- **A retry does not fix it; another site might.** Probed S1E6 across the ranked list with Playwright:
-  `cinezo.st` is the same show (`/tv/326`, same TMDB id) and the same player
-  (`player.cinezo.live/embed/tv/326/1/6`, *identical* punkflix hash for S1E1) → no help; `flystream.net`
-  has the same show and the same episode links but only ever serves
-  `flystream.net/api/imdb-trailer-media/…mp4` (an IMDb **trailer**) even after clicking Play;
-  `atlantic.bz` has cards but no reachable player; `shuttletv.pk`, `sweetfox.st`, `cinelite.st`,
-  `7movies.mn` return no cards for the app's search URLs at all. Hence
-  `resolveFmhyStreamElsewhere()`: skip a site whose player is the one that just failed (shared player
-  = shared backends, verified to trigger in seconds on cinezo.st), and otherwise try the same
-  season/episode from `/tv/<tmdbId>` — no searching, so it is cheap.
+- **A retry does not fix it; another site might.** S1E6 (the episode that never plays on arrowtv) was
+  probed on every ranked frontside with Playwright. Verdicts, which are what the second-site hunt now
+  reports in its log:
+
+  | Site | `/tv/326` | Verdict |
+  | --- | --- | --- |
+  | arrowtv.net | Red Dwarf, 6 eps of the displayed season | the failure itself |
+  | cinezo.st | Red Dwarf, S1E6 link, embed `player.cinezo.live/embed/tv/326/1/6` | **same player**, same punkflix hash even for S1E1 → skipped |
+  | flystream.net | Red Dwarf, S1E6 = `/tv/326?play=1&season=1&episode=6` | only ever serves `api/imdb-trailer-media/…mp4`, an IMDb **trailer** |
+  | 7movies.mn | "Red Dwarf (1988) — Watch on 7Movies", no episode links, `embed.vidrift.net` | player shows **Amazon ads**; its `/tv/326/watch` route was also tried |
+  | shuttletv.pk, sweetfox.st | their home page, no show data | no such route |
+  | atlantic.bz | "This page drifted off the map." | 404 |
+  | catflix.mov | navigation never settles (Turnstile) | unusable |
+
+  So `resolveFmhyStreamElsewhere()` cannot save an episode like S1E6 today; it earns its keep when a
+  genuinely different family (a working `embed.vidrift.net`-style player, or a site that lists episodes)
+  appears in the ranked list. The honest output is the dialog naming the sites that were checked.
 - **Trailer or episode?** Frontsides host their own trailers as ordinary media files
   (`/api/imdb-trailer-media/<imdbId>.mp4`), so neither the DOM filter nor the captured media tells
   them apart by extension. `isTrailerUrl()` matches `[/_.-]trailers?(…)|imdb-video.media-imdb.com` and
@@ -219,10 +232,10 @@ Also note: PowerShell mangles backticks and `$` in inline JS — write script fi
    *path*: it can be an API URL whose `seg=` parameter names the playlist.
 2. **Broken episodes are the remaining problem, and they are the sites', not the app's.** S1E6, S2E1,
    S2E2 never found a source on arrowtv while S12E2 did, and the player itself said "No working
-   sources found". The app now (a) retries the player once, (b) tries the same episode on other
-   frontsides, (c) asks instead of opening a page that cannot play. **Not yet confirmed on the phone**:
-   look for `looking for show <id> on …`, `… has it at …`, and either `played it:` or
-   `no other site has show <id>`.
+   sources found". The app now (a) retries the player once, (b) tries the same episode on every ranked
+   frontside, (c) says which sites it checked instead of opening a page that cannot play. **The phone
+   has only been shown the old three-site version**; the wide hunt is verified with Playwright. Look for
+   `looking for show <id> on …`, one line per site, then `played it:` or `no other site has show <id>`.
 3. **Season browsing: done** (see step 0), verified with Playwright, **not yet seen on the phone**. A
    long show (Red Dwarf: 73 rows) is one scroll now; if the list feels slow, `allEpisodes()` fetches
    every season eagerly and could be made lazy per season.

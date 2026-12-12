@@ -116,9 +116,13 @@ function withFmhyBootPermissions(config) {
     });
     const info = (0, config_plugins_1.withInfoPlist)(android, (config) => {
         var _a;
+        // expo-background-task's registerTaskAsync/registerTask require the iOS `process`
+        // background mode (BackgroundProcessing), not the legacy `background-task` key.
+        // Adding `background-task` alone makes registerTaskAsync throw "Background Task has
+        // not been configured" at runtime.
         const currentBackgroundModes = (_a = config.modResults.UIBackgroundModes) !== null && _a !== void 0 ? _a : [];
-        if (!currentBackgroundModes.includes('background-task')) {
-            config.modResults.UIBackgroundModes = [...currentBackgroundModes, 'background-task'];
+        if (!currentBackgroundModes.includes('process')) {
+            config.modResults.UIBackgroundModes = [...currentBackgroundModes, 'process'];
         }
         return config;
     });

@@ -563,6 +563,10 @@ export async function searchFmhyOnDevice(
     for (const fs of frontsides.slice(0, DEVICE_FRONTSIDES)) {
       if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
       if (Date.now() > deadline) break;
+      // One slow site must not consume the whole-search budget: every site gets its own slice, so a
+      // site whose search only works after JavaScript still leaves time for the next one.
+      const siteDeadline = Math.min(deadline, Date.now() + 22000);
+      const left = () => Math.max(2000, siteDeadline - Date.now());
 
       // 1) Always drive the site's own search box first. Most of these SPAs ignore ?q= and only run
       //    a search when the input is used, which is why URL-only searching found nothing.
@@ -584,7 +588,7 @@ export async function searchFmhyOnDevice(
           typed = await bridge.evalInPage<boolean>(typeSearchExpression(q), 4000);
         }
         if (typed) {
-          const hits = await readCards(q, 15000);
+          const hits = await readCards(q, Math.min(15000, left()));
           tried.push(fs.name + ': typed, ' + hits.length + ' match');
           if (hits.length > 0) cards = hits;
         } else {
@@ -597,12 +601,12 @@ export async function searchFmhyOnDevice(
       // 2) Fall back to the URL patterns when typing the box was not enough.
       if (cards.length === 0) {
         for (const url of searchCandidates(fs, q)) {
-          if (signal?.aborted || Date.now() > deadline) break;
+          if (signal?.aborted || Date.now() > siteDeadline) break;
           try {
             await bridge.load(url);
-            if (!(await waitForRender())) continue;
+            if (!(await waitForRender(Math.min(10000, left())))) continue;
             await passChallengeIfNeeded();
-            const hits = await readCards(q, 8000);
+            const hits = await readCards(q, Math.min(8000, left()));
             tried.push(fs.name + ' url: ' + hits.length + ' match');
             if (hits.length > 0) {
               cards = hits;
@@ -661,36 +665,7 @@ export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream
   if (!bridge.isMounted()) return null;
   return bridge.run(async () => {
     try {
-      await bridge.load(pageUrl);
-      if (!(await waitForRender(12000))) return null;
-      await passChallengeIfNeeded();
-      // Most of these pages start their player on their own, so wait for that first. Clicking Play
-      // before it has had the chance can navigate away from the episode that was chosen.
-      let hit = await bridge.waitForMedia(6000);
-      if (!hit) {
-        try {
-          await bridge.evalInPage<boolean>(CLICK_PLAY_JS, 3000);
-        } catch {
-          // No play control on this page.
-        }
-        hit = await bridge.waitForMedia(8000);
-      }
-      if (!hit) {
-        // Their player usually lives in a cross-origin iframe, which the media scanner only sees on
-        // iOS. Opening that frame as the page puts its requests in front of us everywhere.
-        const detail = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000).catch(() => null);
-        const frame = (detail?.urls ?? []).find((u) => u !== pageUrl && !isTrailerUrl(u) && !isMediaFile(u));
-        if (frame) {
-          await bridge.load(frame);
-          await passChallengeIfNeeded();
-          try {
-            await bridge.evalInPage<boolean>(CLICK_PLAY_JS, 3000);
-          } catch {
-            // Nothing to click on the embed page.
-          }
-          hit = await bridge.waitForMedia(12000);
-        }
-      }
+      const hit = await captureStream(pageUrl);
       if (!hit) return null;
       const out: ResolvedStream = {
         url: hit.url,
@@ -706,6 +681,40 @@ export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream
       await bridge.blank();
     }
   });
+}
+
+/**
+ * The stream is only ever visible as a request, and a request is only visible from the frame that
+ * makes it. These players sit in a cross-origin iframe, and React Native WebView gives its message
+ * bridge to the main frame only — so the reliable move is to open that iframe as the page itself.
+ */
+async function captureStream(pageUrl: string): Promise<MediaHit | null> {
+  await bridge.load(pageUrl);
+  if (!(await waitForRender(12000))) return null;
+  await passChallengeIfNeeded();
+  // Some frontsides play straight in their own page, which is the cheap case.
+  const direct = await bridge.waitForMedia(2500);
+  if (direct) return direct;
+
+  const detail = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000).catch(() => null);
+  const frame = (detail?.urls ?? []).find((u) => u !== pageUrl && !isTrailerUrl(u) && !isMediaFile(u));
+  if (frame) {
+    await bridge.load(frame);
+    await passChallengeIfNeeded();
+    const hit = await bridge.waitForMedia(12000);
+    if (hit) return hit;
+    // The embed would not start on its own: go back to the page that wraps it.
+    await bridge.load(pageUrl);
+    if (!(await waitForRender(8000))) return null;
+  }
+  // Some pages only mount the player once their Play control is used. This comes last because a
+  // click can also navigate away from the episode that was chosen.
+  try {
+    await bridge.evalInPage<boolean>(CLICK_PLAY_JS, 3000);
+  } catch {
+    // No play control on this page.
+  }
+  return bridge.waitForMedia(8000);
 }
 
 export async function loadFmhyItemOnDevice(id: string): Promise<VideoItem> {

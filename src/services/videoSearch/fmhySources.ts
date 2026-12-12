@@ -30,7 +30,7 @@ const BLOCKED = [
 const cacheFile = (FileSystem.documentDirectory ?? '') + 'fmhy-sources.json';
 
 // Bump when the ordering logic changes so an old cache cannot keep a stale order alive.
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 type Cache = { v?: number; at: number; sites: Frontside[] };
 
 let memory: Cache | null = null;
@@ -168,7 +168,10 @@ async function scoreSite(site: Frontside): Promise<number> {
     const links = (html.match(DETAIL_LINK_RE) || []).length;
     if (links >= 10) score += 4;
     else if (links >= 3) score += 2;
-    if (/matrix/i.test(html)) score += 2;
+    // The query echoed into a URL, a heading or an RSC payload is not a result. A poster alt or a
+    // card title that names it is, and that is the difference between a real result page and an
+    // app shell that only fills its grid once JavaScript runs.
+    if (new RegExp(`(?:alt|title|aria-label)="[^"]*${PROBE_QUERY}`, 'i').test(html)) score += 2;
     // A player already present in the detail markup means playback needs no JS either.
     if (/<iframe[^>]+src="https?:\/\/[^"]*(embed|player)/i.test(html)) score += 2;
     return score;

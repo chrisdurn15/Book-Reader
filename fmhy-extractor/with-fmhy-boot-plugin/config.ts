@@ -41,7 +41,11 @@ export function swiftModuleName(): string {
  * (Android) auto-discovers Kotlin `subprojects`, and Xcode (iOS) auto-adds Swift
  * files, so no manual compile config is needed.
  */
-export async function withFmhyBootSources(config: ExpoConfig): Promise<ExpoConfig> {
+export function withFmhyBootSources(config: ExpoConfig): ExpoConfig {
+  // Config plugins MUST be synchronous: Expo's getConfig calls withConfigPlugins
+  // and immediately serializes the result without awaiting it. withDangerousMod
+  // runs the async mod callback but returns the config synchronously, so this
+  // wrapper is sync and returns ExpoConfig (not Promise<ExpoConfig>).
   return withDangerousMod(config, [
     'ios',
     async (modConfig) => {
@@ -55,7 +59,7 @@ export async function withFmhyBootSources(config: ExpoConfig): Promise<ExpoConfi
       }
       return modConfig;
     },
-  ]) as unknown as Promise<ExpoConfig>;
+  ]);
 }
 
 /**
@@ -63,7 +67,9 @@ export async function withFmhyBootSources(config: ExpoConfig): Promise<ExpoConfi
  * CNG. iOS: inject into AppDelegate's didFinishLaunching. Android: inject into
  * MainApplication/MainActivity onCreate.
  */
-export async function withFmhyBootRegistration(config: ExpoConfig): Promise<ExpoConfig> {
+export function withFmhyBootRegistration(config: ExpoConfig): ExpoConfig {
+  // Sync: withDangerousMod runs the async mod callback but returns the config
+  // synchronously (see withFmhyBootSources).
   return withDangerousMod(config, [
     'ios',
     async (modConfig) => {
@@ -87,28 +93,29 @@ export async function withFmhyBootRegistration(config: ExpoConfig): Promise<Expo
       fs.writeFileSync(appDelegatePath, content);
       return modConfig;
     },
-  ]) as unknown as Promise<ExpoConfig>;
+  ]);
 }
 
 /**
  * Registers the FMHYBoot native module and ships its native sources.
  */
-export const withFmhyBootModule = (config: ExpoConfig): Promise<ExpoConfig> =>
-  withFmhyBootSources(config).then((config) => withFmhyBootRegistration(config));
+export const withFmhyBootModule = (config: ExpoConfig): ExpoConfig =>
+  withFmhyBootSources(config);
 
 /**
  * Adds background task + internet permissions so the spawned extractor (which
  * drives a headless Playwright browser) can run.
  */
-export async function withFmhyBootPermissions(config: ExpoConfig): Promise<ExpoConfig> {
-  const android = await withAndroidManifest(config, (config) => {
+export function withFmhyBootPermissions(config: ExpoConfig): ExpoConfig {
+  // Sync: withAndroidManifest / withInfoPlist return the config synchronously.
+  const android = withAndroidManifest(config, (config) => {
     AndroidConfig.Permissions.ensurePermissions(config.modResults, [
       'android.permission.INTERNET',
       'android.permission.ACCESS_NETWORK_STATE',
     ]);
     return config;
   });
-  const info = await withInfoPlist(android, (config) => {
+  const info = withInfoPlist(android, (config) => {
     const currentBackgroundModes = config.modResults.UIBackgroundModes ?? [];
     if (!currentBackgroundModes.includes('background-task')) {
       config.modResults.UIBackgroundModes = [...currentBackgroundModes, 'background-task'];

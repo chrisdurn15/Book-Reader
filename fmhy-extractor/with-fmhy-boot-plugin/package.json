@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "main": "with-fmhy-boot.js",
   "exports": {
+    ".": "./with-fmhy-boot.js",
     "./app.plugin.js": "./app.plugin.js"
   }
 }

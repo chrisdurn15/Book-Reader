@@ -42,7 +42,11 @@ function swiftModuleName() {
  * (Android) auto-discovers Kotlin `subprojects`, and Xcode (iOS) auto-adds Swift
  * files, so no manual compile config is needed.
  */
-async function withFmhyBootSources(config) {
+function withFmhyBootSources(config) {
+    // Config plugins MUST be synchronous: Expo's getConfig calls withConfigPlugins
+    // and immediately serializes the result without awaiting it. withDangerousMod
+    // runs the async mod callback but returns the config synchronously, so this
+    // wrapper is sync and returns ExpoConfig (not Promise<ExpoConfig>).
     return (0, config_plugins_1.withDangerousMod)(config, [
         'ios',
         async (modConfig) => {
@@ -64,7 +68,9 @@ async function withFmhyBootSources(config) {
  * CNG. iOS: inject into AppDelegate's didFinishLaunching. Android: inject into
  * MainApplication/MainActivity onCreate.
  */
-async function withFmhyBootRegistration(config) {
+function withFmhyBootRegistration(config) {
+    // Sync: withDangerousMod runs the async mod callback but returns the config
+    // synchronously (see withFmhyBootSources).
     return (0, config_plugins_1.withDangerousMod)(config, [
         'ios',
         async (modConfig) => {
@@ -93,22 +99,24 @@ async function withFmhyBootRegistration(config) {
 /**
  * Registers the FMHYBoot native module and ships its native sources.
  */
-const withFmhyBootModule = (config) => withFmhyBootSources(config).then((config) => withFmhyBootRegistration(config));
+const withFmhyBootModule = (config) => withFmhyBootSources(config);
 exports.withFmhyBootModule = withFmhyBootModule;
 /**
  * Adds background task + internet permissions so the spawned extractor (which
  * drives a headless Playwright browser) can run.
  */
-async function withFmhyBootPermissions(config) {
-    const android = await (0, config_plugins_1.withAndroidManifest)(config, (config) => {
+function withFmhyBootPermissions(config) {
+    // Sync: withAndroidManifest / withInfoPlist return the config synchronously.
+    const android = (0, config_plugins_1.withAndroidManifest)(config, (config) => {
         config_plugins_1.AndroidConfig.Permissions.ensurePermissions(config.modResults, [
             'android.permission.INTERNET',
             'android.permission.ACCESS_NETWORK_STATE',
         ]);
         return config;
     });
-    const info = await (0, config_plugins_1.withInfoPlist)(android, (config) => {
-        const currentBackgroundModes = config.modResults.UIBackgroundModes ?? [];
+    const info = (0, config_plugins_1.withInfoPlist)(android, (config) => {
+        var _a;
+        const currentBackgroundModes = (_a = config.modResults.UIBackgroundModes) !== null && _a !== void 0 ? _a : [];
         if (!currentBackgroundModes.includes('background-task')) {
             config.modResults.UIBackgroundModes = [...currentBackgroundModes, 'background-task'];
         }

@@ -7,12 +7,15 @@
  * entry chains every mod into a single function so `require('with-fmhy-boot')`
  * returns a valid config-plugin function.
  */
-module.exports = async (config) => {
+module.exports = function (config) {
+  // MUST be synchronous. Expo's config plugins run inside getConfig and the result is
+  // serialized without awaiting. This entry is `async`, so the wrapper returns a Promise
+  // (not the config); withPlugins can't await it, so the slug is lost when serialized to {}.
   const { withFmhyBootSources, withFmhyBootRegistration, withFmhyBootPermissions } =
     require('./config');
   let c = config;
-  c = await withFmhyBootSources(c);
-  c = await withFmhyBootRegistration(c);
-  c = await withFmhyBootPermissions(c);
+  c = withFmhyBootSources(c);
+  c = withFmhyBootRegistration(c);
+  c = withFmhyBootPermissions(c);
   return c;
 };

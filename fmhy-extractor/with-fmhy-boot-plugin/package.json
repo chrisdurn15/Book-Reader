@@ -4,8 +4,5 @@
   "main": "with-fmhy-boot.js",
   "exports": {
     "./app.plugin.js": "./app.plugin.js"
-  },
-  "dependencies": {
-    "expo/config-plugins": "~10.0.0"
   }
 }

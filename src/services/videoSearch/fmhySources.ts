@@ -140,18 +140,56 @@ async function writeCache(cache: Cache): Promise<void> {
   }
 }
 
-// Sites that work well go first; ones we know are captcha-gated or dead go last. Everything else
-// keeps fmhy's own ordering.
-// vuflix: server-rendered search AND the player iframe is in the detail HTML (chillflix.pw embed).
-// arrowtv: server-rendered search, player only after JS.
-const PREFERRED = ['vuflix.co', 'arrowtv.net'];
-const DEPRIORITIZED = ['catflix.mov'];
+// Ranking is measured, not hand-maintained: probe each candidate's search page once and score how
+// much of it renders without JavaScript. A site that returns its result grid in plain HTML is
+// searched instantly and cannot be broken by SPA changes; a shell, challenge page or 4xx ranks low.
+const PROBE_QUERY = 'matrix';
+const PROBE_LIMIT = 12;
+const SCORE_TIMEOUT_MS = 7000;
+const DETAIL_LINK_RE = /href="[^"]*\/(movie|watch|tv|series|media)\//gi;
 
-function preferenceRank(site: Frontside): number {
-  const host = site.domain.toLowerCase();
-  if (PREFERRED.includes(host)) return PREFERRED.indexOf(host);
-  if (DEPRIORITIZED.includes(host)) return 900;
-  return 100;
+async function scoreSite(site: Frontside): Promise<number> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SCORE_TIMEOUT_MS);
+  try {
+    const r = await fetch(`https://${site.domain}/search?q=${PROBE_QUERY}`, {
+      signal: controller.signal,
+      headers: { Accept: 'text/html' },
+    });
+    if (r.status === 403 || r.status === 429 || r.status === 404) return -10;
+    const html = await r.text();
+    if (/just a moment|checking your browser/i.test(html)) return -5;
+    let score = 0;
+    if (html.length > 40000) score += 3;
+    const links = (html.match(DETAIL_LINK_RE) || []).length;
+    if (links >= 10) score += 4;
+    else if (links >= 3) score += 2;
+    if (/matrix/i.test(html)) score += 2;
+    // A player already present in the detail markup means playback needs no JS either.
+    if (/<iframe[^>]+src="https?:\/\/[^"]*(embed|player)/i.test(html)) score += 2;
+    return score;
+  } catch {
+    return -1;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function rank(sites: Frontside[]): Promise<Frontside[]> {
+  const head = sites.slice(0, PROBE_LIMIT);
+  const tail = sites.slice(PROBE_LIMIT);
+  const scored: { site: Frontside; score: number; at: number }[] = [];
+  // Small batches: this runs on a phone.
+  for (let i = 0; i < head.length; i += 4) {
+    const batch = head.slice(i, i + 4);
+    const results = await Promise.all(
+      batch.map(async (site, j) => ({ site, score: await scoreSite(site), at: i + j })),
+    );
+    scored.push(...results);
+  }
+  scored.sort((a, b) => b.score - a.score || a.at - b.at);
+  console.log('[fmhy] ranked: ' + scored.map((s) => s.site.domain + '=' + s.score).join(', '));
+  return [...scored.map((s) => s.site), ...tail];
 }
 
 function merge(discovered: Frontside[], bundled: Frontside[]): Frontside[] {
@@ -162,7 +200,7 @@ function merge(discovered: Frontside[], bundled: Frontside[]): Frontside[] {
     seen.add(site.domain);
     out.push(site);
   }
-  return out.sort((a, b) => preferenceRank(a) - preferenceRank(b));
+  return out;
 }
 
 /**
@@ -173,7 +211,7 @@ export async function getFrontsides(): Promise<Frontside[]> {
   const cached = await readCache();
   if (cached) return cached.sites;
   const discovered = await discover();
-  const sites = merge(discovered, FRONTSIDES);
+  const sites = await rank(merge(discovered, FRONTSIDES));
   console.log('[fmhy] sources: ' + (discovered.length ? discovered.map((s) => s.domain).join(', ') : 'bundled only'));
   await writeCache({ at: Date.now(), sites });
   return sites;

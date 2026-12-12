@@ -6,8 +6,8 @@
 // client-side JavaScript. A plain `fetch` gets an interstitial; a real WKWebView/Android WebView runs
 // the challenge like Chrome does and then has the rendered DOM.
 
-import { useEffect, useRef } from 'react';
-import { StyleSheet } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
 import type { Episode, VideoItem, VideoResult } from '../archiveVideo';
@@ -249,18 +249,62 @@ const bridge = new FmhyBridge();
 // opened the page, so remembering the URLs avoids a second round trip (and a second Cloudflare pass).
 const details = new Map<string, FrontsideDetail>();
 
+const visibleRef: { current: ((v: boolean) => void) | null } = { current: null };
+function showChallenge(v: boolean): void {
+  visibleRef.current?.(v);
+}
+
+// True while a human check is waiting to be ticked. Scrolls the widget into view so the panel that
+// appears shows the checkbox rather than the top of the site.
+const CHALLENGE_JS = `() => {
+  const token = document.querySelector('input[name="cf-turnstile-response"], input[name="cap-token"]');
+  const filled = !!(token && String(token.value || '').length > 0);
+  const widget = document.querySelector('.cf-turnstile, iframe[src*="challenges.cloudflare.com"], [id*="cf-turnstile"]');
+  if (widget && !filled) { try { widget.scrollIntoView({ block: 'center' }); } catch (e) {} }
+  return { widget: !!widget, filled };
+}`;
+
+// Waits until the person ticks the check (or gives up). Returns true when it was passed.
+async function waitForHumanCheck(): Promise<boolean> {
+  for (let i = 0; i < 90; i++) {
+    try {
+      const state = await bridge.evalInPage<{ widget: boolean; filled: boolean }>(CHALLENGE_JS, 3000);
+      if (state && state.filled) return true;
+      if (state && !state.widget) return true;
+    } catch {
+      // still navigating
+    }
+    await sleep(800);
+  }
+  return false;
+}
+
 /** Mount this once on any screen that can search the `fmhy` source. It renders nothing visible. */
 export function FmhyWebViewHost() {
   const ref = useRef<WebViewHandle | null>(null);
+  const [visible, setVisible] = useState(false);
 
   useEffect(() => {
+    visibleRef.current = setVisible;
     bridge.attach(ref.current);
     const handle = ref.current;
-    return () => bridge.detach(handle);
+    return () => {
+      visibleRef.current = null;
+      bridge.detach(handle);
+    };
   }, []);
 
   return (
-    <WebView
+    <View style={visible ? styles.panel : styles.hidden}>
+      {visible ? (
+        <View style={styles.panelBar}>
+          <Text style={styles.panelText}>Confirm you are human</Text>
+          <Text style={styles.panelClose} onPress={() => setVisible(false)}>
+            Hide
+          </Text>
+        </View>
+      ) : null}
+      <WebView
       ref={(instance) => {
         ref.current = (instance as unknown as WebViewHandle) ?? null;
         bridge.attach(ref.current);
@@ -284,7 +328,8 @@ export function FmhyWebViewHost() {
       // No onError/onHttpError handler on purpose: Cloudflare serves its challenge with 403/503, and
       // rejecting the load there would abort before the challenge JS has a chance to run.
       onMessage={(event: WebViewMessageEvent) => bridge.onMessage(event.nativeEvent.data)}
-    />
+      />
+    </View>
   );
 }
 
@@ -364,6 +409,21 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
   // Last resort: hand back the site's own movie page. It opens in the in-app browser, where the
   // site's player does work even when its embed URL cannot be read out of the DOM.
   return { urls: [pageUrl], title: card.title, year: card.year || '', thumb: '', source: fs.domain, page: true };
+}
+
+async function passChallengeIfNeeded(): Promise<void> {
+  let state: { widget: boolean; filled: boolean } | null = null;
+  try {
+    state = await bridge.evalInPage(CHALLENGE_JS, 3000);
+  } catch {
+    return;
+  }
+  if (!state || !state.widget || state.filled) return;
+  // Surface the browser just long enough for the person to tick the box, then hide it again.
+  showChallenge(true);
+  const passed = await waitForHumanCheck();
+  showChallenge(false);
+  if (passed) await waitForRender(8000);
 }
 
 export async function searchFmhyOnDevice(
@@ -505,6 +565,11 @@ export async function loadFmhyItemOnDevice(id: string): Promise<VideoItem> {
 }
 
 const styles = StyleSheet.create({
+  hidden: { position: 'absolute', width: 0, height: 0, opacity: 0 },
+  panel: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '55%', backgroundColor: '#000' },
+  panelBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 10, backgroundColor: '#111' },
+  panelText: { color: '#fff', fontWeight: '700' },
+  panelClose: { color: '#fff', fontWeight: '600' },
   // Zero-sized but still mounted: WKWebView/Android WebView refuse to run scripts while hidden with
   // display:none, so this stays laid out at 0x0 with no opacity.
   host: { position: 'absolute', width: 0, height: 0, opacity: 0 },

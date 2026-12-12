@@ -1,5 +1,13 @@
 This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
 
+## Read `HANDOFF.md` first
+
+`HANDOFF.md` in the repository root is the handoff note for the video / "Frontsideo" feature
+(`src/services/videoSearch/`, `src/app/videos.tsx`). Read it before working on streaming, frontside
+search, the hidden WebView, or the in-app player: it records the constraints that are expensive to
+rediscover (where the stream URL actually lives, the CDN's Referer rule, why the DOM never has it),
+what was verified and what still needs a device, and the Playwright recipe used to probe the sites.
+
 ## Expo has changed — do not trust your training data
 
 Expo ships breaking changes every SDK release. APIs you remember are likely renamed, moved, or removed. Before writing any code that touches an Expo, EAS, or React Native API:

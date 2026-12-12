@@ -13,7 +13,16 @@ import { Episode, VideoItem, VideoResult, type SearchMode } from '../archiveVide
 
 export type VideoSource = 'archive' | 'commons' | 'fmhy';
 
-const API = (process.env.FMHY_API_URL ?? 'http://127.0.0.1:8799').replace(/\/$/, '');
+// Where the extractor listens. The default is loopback because the native launcher is meant to start
+// it on the device; that cannot work on iOS (nothing there can spawn Python), so point it at the
+// machine running `python fmhy-extractor/run.py` with
+// `EXPO_PUBLIC_FMHY_API_URL=http://<dev-machine-ip>:8799 npx expo start --dev-client`.
+// Only EXPO_PUBLIC_* variables are inlined by Metro; a bare FMHY_API_URL is undefined at runtime.
+const API = (
+  process.env.EXPO_PUBLIC_FMHY_API_URL ??
+  process.env.FMHY_API_URL ??
+  'http://127.0.0.1:8799'
+).replace(/\/$/, '');
 
 
 export type FmhyResult = {

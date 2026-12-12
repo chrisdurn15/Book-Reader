@@ -29,6 +29,7 @@
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
+      "expo-background-task",
       "with-fmhy-boot-plugin"
     ],
     "experiments": {

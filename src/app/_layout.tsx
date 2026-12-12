@@ -8,7 +8,7 @@ import { registerBootTask } from '../services/fmhyBoot';
 // time, and on web the router-server renders _layout.tsx during the server-rendering / JS-bundle
 // phase, where expo-background-task's registerTaskAsync throws ERR_UNAVAILABLE. The background
 // task is irrelevant on web (no native launcher), so skip it there to keep the web build green.
-if (Platform.OS !== 'web') registerBootTask();
+if (Platform.OS !== 'web') void registerBootTask();
 
 export default function RootLayout() {
   const colorScheme = useColorScheme();

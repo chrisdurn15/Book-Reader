@@ -153,19 +153,22 @@ export default function VideosScreen() {
 
   const savedByKey = useMemo(() => new Map(saved.map((s) => [s.key, s])), [saved]);
 
-  function runSearch(kind: VideoKind, q: string, nextPage = 1) {
+  function runSearch(kind: VideoKind, q: string, nextPage = 1, src: VideoSource = source) {
     setLoading(true);
     setError('');
     if (nextPage === 1) setResults([]);
-    return fetchResults(++searchId.current, kind, q, nextPage, source);
+    return fetchResults(++searchId.current, kind, q, nextPage, src);
   }
 
   async function fetchResults(id: number, kind: VideoKind, q: string, nextPage: number, source: VideoSource) {
     try {
-      const ORDER: VideoSource[] = ['archive', 'commons', 'fmhy'];
+      // Ask the chosen source first, then fall back to the other free one. 'fmhy' is never
+      // substituted in or out silently: it needs the extractor server, and quietly searching
+      // Archive instead is what made every search look like an Internet Archive search.
+      const order: VideoSource[] =
+        source === 'fmhy' ? [] : (['archive', 'commons'] as VideoSource[]).filter((s) => s !== source);
       let r = await searchVideos(q, kind, nextPage, mode, source);
-      for (const s of ORDER) {
-        if (s === source) continue;
+      for (const s of order) {
         if (r.results.length > 0) break;
         r = await searchVideos(q, kind, nextPage, mode, s);
       }
@@ -201,9 +204,11 @@ export default function VideosScreen() {
   }
 
 
-    function selectSource(next: VideoSource) {
-      setSource(next);
-      if (tab !== 'saved') void runSearch(tab, query);
+  function selectSource(next: VideoSource) {
+    setSource(next);
+    // Pass `next` through: setSource is async, so runSearch would otherwise still see the old source
+    // and silently re-run the previous search.
+    if (tab !== 'saved') void runSearch(tab, query, 1, next);
   }
 
   async function openItem(id: string) {

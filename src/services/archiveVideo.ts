@@ -2,6 +2,7 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import { getRandomUserAgent } from '../constants/network';
 import { loadFmhyItem, searchFmhy, type VideoSource } from './videoSearch/fmhy';
+import { loadCommonsItem, searchCommons } from './videoSearch/commonswiki';
 
 export type VideoKind = 'movies' | 'tv';
 export type SearchMode = 'title' | 'text';
@@ -114,6 +115,15 @@ export async function searchVideos(
       mode: 'title',
     };
   }
+  if (source === 'commons') {
+    const r = await searchCommons(query, page);
+    return {
+      total: r.total,
+      results: r.results,
+      info: 'Searched "' + query.trim() + '" on Wikimedia Commons.',
+      mode: 'title',
+    };
+  }
   const asked: string[] = [];
   const terms = cleanQuery(query);
   const cols = (kind === 'tv' ? TV_COLLECTIONS : MOVIE_COLLECTIONS).join(' OR ');
@@ -219,6 +229,7 @@ export async function loadVideoItem(id: string, source: VideoSource = 'archive')
     if (m.item.episodes.length === 0) throw new Error('This video has no playable URLs on frontsideo.');
     return m.item;
   }
+  if (source === 'commons') return loadCommonsItem(id);
   const meta = await getJson('https://archive.org/metadata/' + encodeURIComponent(id));
   const md = (meta && meta.metadata) || {};
   if (String(md['access-restricted-item']) === 'true') throw new Error('This video can only be borrowed on archive.org.');

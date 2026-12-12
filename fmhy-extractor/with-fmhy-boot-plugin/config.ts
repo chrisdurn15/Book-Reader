@@ -116,13 +116,18 @@ export function withFmhyBootPermissions(config: ExpoConfig): ExpoConfig {
     return config;
   });
   const info = withInfoPlist(android, (config) => {
-    // expo-background-task's registerTaskAsync/registerTask require the iOS `process`
-    // background mode (BackgroundProcessing), not the legacy `background-task` key.
-    // Adding `background-task` alone makes registerTaskAsync throw "Background Task has
-    // not been configured" at runtime.
+    // expo-background-task requires UIBackgroundModes to contain "processing" and the task
+    // identifier to be declared in BGTaskSchedulerPermittedIdentifiers. Note that Expo's own
+    // exception text says `process`, which is a typo in the native module; the real check is
+    // `taskManager.hasBackgroundModeEnabled("processing")` in BackgroundTaskModule.swift.
     const currentBackgroundModes = config.modResults.UIBackgroundModes ?? [];
-    if (!currentBackgroundModes.includes('process')) {
-      config.modResults.UIBackgroundModes = [...currentBackgroundModes, 'process'];
+    if (!currentBackgroundModes.includes('processing')) {
+      config.modResults.UIBackgroundModes = [...currentBackgroundModes, 'processing'];
+    }
+    const identifiers = config.modResults.BGTaskSchedulerPermittedIdentifiers ?? [];
+    const backgroundTaskId = 'com.expo.modules.backgroundtask.processing';
+    if (!identifiers.includes(backgroundTaskId)) {
+      config.modResults.BGTaskSchedulerPermittedIdentifiers = [...identifiers, backgroundTaskId];
     }
     return config;
   });

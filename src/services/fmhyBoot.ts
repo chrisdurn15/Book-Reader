@@ -36,11 +36,20 @@ async function keepAlive(): Promise<void> {
 
 // Register the boot task once. registerTaskAsync persists the task so it resumes across restarts
 // and fires at the next app launch. Guarded so repeated imports don't re-register.
+//
+// Registration throws when the binary was built without the iOS background mode
+// (`UIBackgroundModes` must contain `processing`, supplied by the expo-background-task config
+// plugin). That is a build-time setting, so a dev client built before the plugin was added cannot
+// register: swallow the error instead of surfacing an uncaught rejection on every launch.
 let registered = false;
 export async function registerBootTask(): Promise<void> {
   if (registered) return;
   registered = true;
-  await BackgroundTask.registerTaskAsync(FMHY_LAUNCHER, {});
+  try {
+    await BackgroundTask.registerTaskAsync(FMHY_LAUNCHER, {});
+  } catch (e) {
+    console.warn('[fmhy-launcher] background task not registered:', (e as Error)?.message ?? e);
+  }
 }
 
 // ---------- spawn on tab switch ----------

@@ -73,6 +73,22 @@ export function playerUrls(urls: unknown): string[] {
 }
 
 // Mirrors of the two regexes in engine.py, used to label how a URL should be played.
+// A show's page renders only the season it is showing, and its "Series I/II/…" dropdown swaps that
+// list in place. The lists themselves come from JSON on the site's own origin, so the show id is all
+// that is needed to get every episode — the dropdown never has to be driven.
+export function showIdFromUrl(url: string): string | null {
+  const m = String(url ?? '').match(/(?:\/(?:watch\/)?tv\/|tmdb-tv-)(\d{1,9})(?!\d)/i);
+  return m ? m[1] : null;
+}
+
+// Episode links keep their numbering in the query ("?season=1&episode=6"), so those two numbers are
+// all that has to be rewritten for a season the page never displayed.
+export function withSeasonEpisode(url: string, season: number, episode: number): string {
+  return url
+    .replace(/([?&](?:season|series|s)=)\d+/i, '$1' + season)
+    .replace(/([?&](?:episode|ep|e)=)\d+/i, '$1' + episode);
+}
+
 const YOUTUBE_RE = /^https?:\/\/(?:(?:www\.)?youtube\.com\/embed\/|youtu\.be\/)/i;
 const VIMEO_RE = /^https?:\/\/player\.vimeo\.com\/video\//i;
 const DIRECT_RE =
@@ -274,6 +290,52 @@ export const CLICK_PLAY_JS = `() => {
     const href = el.getAttribute('href') || '';
     if (/watchlist|watch list|add to|save to|trailer/i.test(label)) continue;
     if (!/play|watch|stream/i.test(label) && !/\\/(watch|play)\\//i.test(href)) continue;
+    try { el.click(); return true; } catch (e) {}
+  }
+  return false;
+}`;
+
+// Every episode of a show, read from the site's own JSON in one round trip. `template` is an episode
+// link the page did show, so the numbering is rewritten in the site's own shape rather than assumed.
+// Returns [] when the site does not answer with a season list, which is the case for films.
+export function showEpisodesExpression(id: string, template: string): string {
+  return `() => {
+  const id = ${JSON.stringify(id)};
+  const template = ${JSON.stringify(template)};
+  const get = function (url) {
+    return fetch(url, { credentials: 'include' }).then(function (r) { return r && r.ok ? r.json() : null; }).catch(function () { return null; });
+  };
+  const withNumbers = function (url, season, episode) {
+    return url.replace(/([?&](?:season|series|s)=)\\d+/i, '$1' + season)
+              .replace(/([?&](?:episode|ep|e)=)\\d+/i, '$1' + episode);
+  };
+  return get('/api/tv-seasons?id=' + encodeURIComponent(id)).then(function (listed) {
+    const seasons = listed && Array.isArray(listed.seasons) ? listed.seasons : [];
+    const wanted = seasons.map(function (s) { return s && Number(s.season_number); }).filter(function (n) { return isFinite(n); });
+    return Promise.all(wanted.map(function (n) {
+      return get('/api/tv-episodes?id=' + encodeURIComponent(id) + '&season=' + n).then(function (r) {
+        const eps = r && Array.isArray(r.episodes) ? r.episodes : [];
+        return eps.map(function (e) {
+          const num = Number(e && e.episode_number);
+          if (!isFinite(num)) return null;
+          return { url: withNumbers(template, n, num), title: String((e && e.name) || '').slice(0, 90) };
+        }).filter(Boolean);
+      });
+    })).then(function (groups) {
+      return groups.reduce(function (all, g) { return all.concat(g); }, []).slice(0, 500);
+    });
+  });
+}`;
+}
+
+// These players give up when every backend refuses in the same window ("No working sources found")
+// and show a Retry button. The backends are load-balanced, so asking again is what turns that
+// failure into a stream.
+export const RETRY_PLAYER_JS = `() => {
+  const nodes = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+  for (const el of nodes) {
+    const label = ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).toLowerCase();
+    if (!/retry|try again|reload|another source|try another|switch server/.test(label)) continue;
     try { el.click(); return true; } catch (e) {}
   }
   return false;

@@ -18,6 +18,7 @@ import {
   READ_CARDS_JS,
   READ_DETAIL_JS,
   READ_PAGE_STATE_JS,
+  RETRY_PLAYER_JS,
   classifyProvider,
   detailUrl,
   episodeLabel,
@@ -25,12 +26,15 @@ import {
   playerUrlsForHost,
   searchCandidates,
   seasonEpisode,
+  showEpisodesExpression,
+  showIdFromUrl,
   slugId,
   titleMatches,
   typeSearchExpression,
   type Frontside,
   type FrontsideCard,
   type FrontsideDetail,
+  type FrontsideEpisode,
 } from './fmhyScrapeScripts';
 import { getFrontsides } from './fmhySources';
 
@@ -269,7 +273,11 @@ class FmhyBridge {
     });
   }
 
-  /** Evaluates `() => value` inside the loaded page and resolves with its return value. */
+  /**
+   * Evaluates `() => value` inside the loaded page and resolves with its return value. An expression
+   * may return a promise — the season list is read with a same-origin `fetch`, which is the only way
+   * to reach a site's JSON without a second navigation.
+   */
   async evalInPage<T>(expression: string, timeoutMs = 8000): Promise<T> {
     const handle = await this.waitForReady();
     const id = 'f' + ++this.seq;
@@ -283,8 +291,9 @@ class FmhyBridge {
         handle.injectJavaScript(
           `(function(){var id=${JSON.stringify(id)};` +
             `var send=function(o){try{window.ReactNativeWebView.postMessage(JSON.stringify(o));}catch(e){}};` +
-            `try{send({__fmhy:id,ok:true,data:(${expression})()});}` +
-            `catch(e){send({__fmhy:id,ok:false,error:String((e&&e.message)||e)});}})();true;`,
+            `var fail=function(e){send({__fmhy:id,ok:false,error:String((e&&e.message)||e)});};` +
+            `try{Promise.resolve().then(function(){return (${expression})();}).then(function(data){` +
+            `send({__fmhy:id,ok:true,data:data});},fail);}catch(e){fail(e);}})();true;`,
         );
       } catch (e) {
         this.pending.delete(id);
@@ -490,6 +499,27 @@ async function readCards(query: string, timeoutMs = 12000): Promise<FrontsideCar
   return [];
 }
 
+/**
+ * Every episode of a show, not just the season its page happens to display. The list comes from the
+ * site's own JSON, read from the page that is already open, so this costs one round trip and no
+ * extra navigation. Returns [] for anything that is not a show (or a site that keeps no such API),
+ * and then the page's own episode links are all there is.
+ */
+async function allEpisodes(pageUrl: string, shown: FrontsideEpisode[]): Promise<FrontsideEpisode[]> {
+  const id = showIdFromUrl(pageUrl);
+  if (!id) return [];
+  // The site's own link shape is preserved by rewriting the season and episode of a link it did
+  // show; a show whose page listed nothing uses the route these frontsides build episodes from.
+  const template =
+    shown[0]?.url ?? originOf(pageUrl).replace(/\/$/, '') + '/watch/tv/' + id + '?season=1&episode=1';
+  const found = await bridge
+    .evalInPage<FrontsideEpisode[]>(showEpisodesExpression(id, template), 15000)
+    .catch(() => null);
+  if (!Array.isArray(found) || found.length === 0) return [];
+  log('season list gave ' + found.length + ' episodes for show ' + id);
+  return found.filter((e) => e && typeof e.url === 'string' && /^https?:/i.test(e.url));
+}
+
 async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDetail | null> {
   const pageUrl = detailUrl(fs, card.id);
   await bridge.load(pageUrl);
@@ -509,6 +539,21 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
       const external = players.filter((u) => !sameSiteHost(hostOf(u), fs.domain));
       const usable = external.length > 0 ? external : players;
       const episodes = (Array.isArray(detail.episodes) ? detail.episodes : []).filter((e) => e.url && !isTrailerUrl(e.url));
+      // A show's page lists one season. Taking the whole show from the site's own JSON is what stops
+      // a 73-episode show from being offered as the 6 episodes of the season it opened on.
+      if (episodes.length > 0) {
+        const every = await allEpisodes(pageUrl, episodes);
+        if (every.length > episodes.length) {
+          return {
+            urls: usable,
+            episodes: every,
+            title: titleOf(detail, card.title),
+            year: yearOf(detail.year) || yearOf(card.year),
+            thumb: detail.thumb || '',
+            source: detail.source || fs.domain,
+          };
+        }
+      }
       // A show's page lists its episodes: that alone is a complete result, no embed needed.
       if (episodes.length > 0 || usable.length > 0) {
         return {
@@ -533,7 +578,20 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
     }
     await sleep(700);
   }
-  // Last resort: hand back the site's own movie page, which is prepared when it is played.
+  // Last resort: hand back the site's own page, which is prepared when it is played — unless the
+  // site's own JSON still knows the show, in which case the page had simply not rendered its list
+  // and one "Open on …" row would have hidden every episode the show has.
+  const every = await allEpisodes(pageUrl, []).catch(() => [] as FrontsideEpisode[]);
+  if (every.length > 0) {
+    return {
+      urls: [],
+      episodes: every,
+      title: card.title,
+      year: yearOf(card.year),
+      thumb: '',
+      source: fs.domain,
+    };
+  }
   return {
     urls: [pageUrl],
     episodes: [],
@@ -758,8 +816,23 @@ async function captureStream(pageUrl: string): Promise<MediaHit | null> {
       log('stream played in the embed');
       return hit;
     }
-    log('embed stayed silent (' + describeMedia(bridge.seenMedia()) + '); back to the wrapper page');
+    log('embed stayed silent (' + describeMedia(bridge.seenMedia()) + ')');
+    // These players show "No working sources found" with a Retry button when every backend refused
+    // in the same window, and their backends are load-balanced, so a retry is worth more than the
+    // wrapper page: log what the player said, then ask it again.
+    const state = await bridge.evalInPage<{ text?: string }>(READ_PAGE_STATE_JS, 4000).catch(() => null);
+    const said = (state?.text ?? '').replace(/\s+/g, ' ').trim();
+    if (said) log('the player says: ' + said.slice(0, 160));
+    if (await bridge.evalInPage<boolean>(RETRY_PLAYER_JS, 3000).catch(() => false)) {
+      log('asked the player to retry its sources');
+      const again = await bridge.waitForMedia(10000);
+      if (again) {
+        log('stream played after a retry');
+        return again;
+      }
+    }
     // The embed would not start on its own: go back to the page that wraps it.
+    log('back to the wrapper page');
     await bridge.load(pageUrl);
     if (!(await waitForRender(8000))) {
       log('wrapper page did not come back: ' + pageUrl);

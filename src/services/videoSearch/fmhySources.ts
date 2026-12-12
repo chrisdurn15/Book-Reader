@@ -142,7 +142,9 @@ async function writeCache(cache: Cache): Promise<void> {
 
 // Sites that work well go first; ones we know are captcha-gated or dead go last. Everything else
 // keeps fmhy's own ordering.
-const PREFERRED = ['movy.sx', 'shuttletv.pk'];
+// vuflix: server-rendered search AND the player iframe is in the detail HTML (chillflix.pw embed).
+// arrowtv: server-rendered search, player only after JS.
+const PREFERRED = ['vuflix.co', 'arrowtv.net'];
 const DEPRIORITIZED = ['catflix.mov'];
 
 function preferenceRank(site: Frontside): number {

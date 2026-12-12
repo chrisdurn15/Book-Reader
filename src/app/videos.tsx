@@ -494,14 +494,18 @@ export default function VideosScreen() {
           // The shared browser is one browser: a person who taps another episode, or Stop, must not
           // wait behind this hunt.
           () => token !== playToken.current,
-        ).catch(() => null);
+          // Naming the site being tried makes the wait honest: several are checked, not one.
+          (what) => {
+            if (token === playToken.current) setResolving(what);
+          },
+        ).catch(() => ({ found: null, tried: [] as string[] }));
         if (token !== playToken.current) return;
         setResolving('');
-        if (alt) {
-          console.log('[fmhy] playing it from ' + alt.site + ': ' + alt.stream.url);
+        if (alt.found) {
+          console.log('[fmhy] playing it from ' + alt.found.site + ': ' + alt.found.stream.url);
           setWantPlay(true);
           try {
-            await player.replaceAsync({ uri: alt.stream.url, headers: alt.stream.headers });
+            await player.replaceAsync({ uri: alt.found.stream.url, headers: alt.found.stream.headers });
             if (token !== playToken.current) return;
             player.play();
             return;
@@ -511,11 +515,13 @@ export default function VideosScreen() {
           }
         }
         // Nothing anywhere plays it. Opening the site's own page would show the same emptiness, so
-        // say so and leave the choice to the person instead of taking the screen.
+        // say which sites were checked and leave the choice to the person instead of taking the screen.
         console.log('[fmhy] nothing is serving ' + track.uri);
         Alert.alert(
           'No source is playing this episode',
-          'The sites that list it cannot play it right now. Opening the site is the only thing left, and it may show the same thing.',
+          (alt.tried.length > 0
+            ? 'Checked ' + alt.tried.slice(0, 3).join(', ') + (alt.tried.length > 3 ? ' and ' + (alt.tried.length - 3) + ' more' : '') + '. '
+            : '') + 'None of them can play it right now. Opening the site is the only thing left, and it may show the same thing.',
           [
             { text: 'Close', style: 'cancel', onPress: () => stopPlaying() },
             { text: 'Open the site', onPress: () => { setWebState('loading'); setWebPage(track.uri); } },

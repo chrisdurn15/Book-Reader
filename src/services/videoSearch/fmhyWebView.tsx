@@ -44,8 +44,10 @@ import { getFrontsides } from './fmhySources';
 const DEVICE_FRONTSIDES = 3;
 // Upper bound on detail pages opened per search, so a slow site cannot hold the UI hostage.
 const MAX_DETAIL_PAGES = 3;
-// How many other sites an episode is looked for on after its own player had nothing to give.
-const ALTERNATIVE_SITES = 3;
+// How many other sites an episode is looked for on after its own player had nothing to give. Every
+// ranked site is worth one look; the time budget below is what actually ends the hunt.
+const ALTERNATIVE_SITES = 12;
+const ALTERNATIVE_BUDGET_MS = 75000;
 
 type Pending<T> = {
   resolve: (value: T) => void;
@@ -801,27 +803,32 @@ export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream
  * because a shared player means shared backends and the same answer.
  */
 export type AlternativeStream = { stream: ResolvedStream; pageUrl: string; site: string };
+// What the hunt did, so the screen can say "checked these sites" instead of a vague failure.
+export type AlternativeSearch = { found: AlternativeStream | null; tried: string[] };
 
 export async function resolveFmhyStreamElsewhere(
   failedPageUrl: string,
   want: { title: string; season: number | null; episode: number | null },
   stopped?: () => boolean,
-): Promise<AlternativeStream | null> {
+  onProgress?: (what: string) => void,
+): Promise<AlternativeSearch> {
+  const tried: string[] = [];
+  const give_up = (why: string): AlternativeSearch => {
+    log(why);
+    return { found: null, tried };
+  };
   const id = showIdFromUrl(failedPageUrl);
-  if (!id) {
-    log('no show id in ' + failedPageUrl + ', nothing else to try');
-    return null;
-  }
-  if (!bridge.isMounted()) return null;
+  if (!id) return give_up('no show id in ' + failedPageUrl + ', nothing else to try');
+  if (!bridge.isMounted()) return give_up('no hidden browser mounted');
   const avoid = triedPlayers.get(failedPageUrl) ?? [];
   const frontsides = await getFrontsides();
   const here = hostOf(failedPageUrl);
   const candidates = frontsides.filter((fs) => !sameSiteHost(fs.domain, here)).slice(0, ALTERNATIVE_SITES);
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0) return give_up('no other site to try');
 
   return bridge.run(async () => {
     // A person is waiting, so the whole hunt is bounded; the page they asked for already failed.
-    const deadline = Date.now() + 40000;
+    const deadline = Date.now() + ALTERNATIVE_BUDGET_MS;
     log('looking for show ' + id + ' on ' + candidates.map((c) => c.domain).join(', '));
     for (const fs of candidates) {
       if (Date.now() > deadline || stopped?.()) {
@@ -829,15 +836,40 @@ export async function resolveFmhyStreamElsewhere(
         else log('out of time looking for another site');
         break;
       }
+      tried.push(fs.domain);
+      onProgress?.('Trying ' + fs.name + '…');
       for (const url of showUrlsForId(fs, id)) {
         if (Date.now() > deadline || stopped?.()) break;
         try {
           // A site that does not have this show is not worth more than a few seconds of the wait.
-          await bridge.load(url, 12000);
-          if (!(await waitForRender(6000))) continue;
+          await bridge.load(url, 10000);
+          // These sites answer a fresh browser with a human check as often as not. The search path
+          // passes it, so this one has to as well — skipping it here made every site look empty.
+          if (!(await waitForRender(6000))) {
+            await passChallengeIfNeeded();
+            if (!(await waitForRender(5000))) {
+              log(fs.domain + ': page never settled, giving up on it');
+              break;
+            }
+          }
           const detail = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000).catch(() => null);
-          if (!detail) continue;
-          if (want.title && !titleMatches(titleOf(detail, ''), want.title)) continue;
+          if (!detail) {
+            log(fs.domain + ': ' + url + ' gave nothing readable');
+            continue;
+          }
+          const heading = (detail.title || detail.docTitle || '').replace(/\s+/g, ' ').trim();
+          // These frontsides answer an unknown id with their own 404 page rather than a redirect, and
+          // that is a reason to try their other show route, not to give up on the site.
+          if (/^(404\b|not found|this page)/i.test(heading)) {
+            log(fs.domain + ': no show page at ' + url + ' ("' + heading.slice(0, 40) + '")');
+            continue;
+          }
+          if (want.title && !titleMatches(titleOf(detail, ''), want.title)) {
+            // A real page with another heading means the site answers this route with something that
+            // is not shows at all; its other route answers the same way.
+            log(fs.domain + ': opened "' + heading.slice(0, 40) + '", not "' + want.title + '"');
+            break;
+          }
           const episodes = (Array.isArray(detail.episodes) ? detail.episodes : []).filter((e) => e.url);
           const match =
             want.season != null && want.episode != null
@@ -846,10 +878,16 @@ export async function resolveFmhyStreamElsewhere(
                   return se.season === want.season && se.episode === want.episode;
                 })
               : null;
-          if (!match) continue;
+          if (!match) {
+            log(fs.domain + ': has the show but not S' + want.season + ' E' + want.episode);
+            break;
+          }
           log(fs.domain + ' has it at ' + match.url);
           const hit = await captureStream(match.url, avoid);
-          if (!hit) continue;
+          if (!hit) {
+            log(fs.domain + ': its player had nothing either');
+            break;
+          }
           const stream: ResolvedStream = {
             url: hit.url,
             headers: hit.page ? { Referer: originOf(hit.page) } : undefined,
@@ -859,14 +897,13 @@ export async function resolveFmhyStreamElsewhere(
           resolvedStreams.set(match.url, stream);
           resolvedStreams.set(failedPageUrl, stream);
           log(fs.domain + ' played it: ' + stream.url);
-          return { stream, pageUrl: match.url, site: fs.domain };
+          return { found: { stream, pageUrl: match.url, site: fs.domain }, tried };
         } catch (e) {
           log(fs.domain + ' could not be tried: ' + messageOf(e));
         }
       }
     }
-    log('no other site has show ' + id);
-    return null;
+    return give_up('no other site has show ' + id);
   });
 }
 

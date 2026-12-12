@@ -25,12 +25,17 @@ export const FRONTSIDES: Frontside[] = [
 ];
 
 export type FrontsideCard = { id: string; title: string; year: string };
+// One episode link from a show's page ("/watch/tv/326?season=2&episode=5"). The site's own player
+// page, not a stream: playing it means reading the stream out of that page first.
+export type FrontsideEpisode = { url: string; title: string };
 export type FrontsideDetail = {
   urls: string[];
+  episodes: FrontsideEpisode[];
   title: string;
   year: string;
   thumb: string;
   source: string;
+  docTitle?: string;
   // True when the only URL is the site's own movie page (no embed could be read from the DOM).
   page?: boolean;
 };
@@ -97,6 +102,29 @@ export function titleMatches(title: string, query: string): boolean {
   if (wanted.length === 0) return true;
   const hay = title.toLowerCase();
   return wanted.some((w) => hay.includes(w));
+}
+
+// Episode links carry their numbering in several shapes across these sites: "?season=2&episode=5",
+// "/1/5", or a slug like "-s02e05-". Reading it back is what lets a TV show list real episodes
+// instead of one anonymous "player" row.
+export function seasonEpisode(url: string): { season: number | null; episode: number | null } {
+  const qe = url.match(/[?&](?:episode|ep|e)=(\d+)/i);
+  if (qe) {
+    const qs = url.match(/[?&](?:season|series|s)=(\d+)/i);
+    return { season: qs ? Number(qs[1]) : null, episode: Number(qe[1]) };
+  }
+  const se = url.match(/[?&](?:season|series|s)=(\d+)/i);
+  const slug = url.match(/\bs(?:eason)?[-_]?(\d{1,3})[-_ ]?e(?:p(?:isode)?)?[-_ ]?(\d{1,4})\b/i);
+  if (slug) return { season: Number(slug[1]), episode: Number(slug[2]) };
+  const pair = url.match(/\/(?:watch|episode|embed)\/[^/?#]+\/(\d+)\/(\d+)(?:[/?#]|$)/i);
+  if (pair) return { season: Number(pair[1]), episode: Number(pair[2]) };
+  return { season: se ? Number(se[1]) : null, episode: null };
+}
+
+// Detail pages usually autoplay a trailer in a YouTube/Vimeo iframe above the real player. It is a
+// playable URL, so it would otherwise be offered first, and it is never the film.
+export function isTrailerUrl(url: string): boolean {
+  return /^https?:\/\/(?:[a-z0-9-]+\.)*(?:youtube\.com|youtu\.be|vimeo\.com)\//i.test(url);
 }
 
 // Search URLs differ per frontside and have changed over time, so try the configured pattern first
@@ -244,45 +272,106 @@ export const CLICK_PLAY_JS = `() => {
   for (const el of nodes) {
     const label = ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
     const href = el.getAttribute('href') || '';
-    if (!/play|watch|stream|play now/i.test(label) && !/\\/(watch|play)\\//i.test(href)) continue;
+    if (/watchlist|watch list|add to|save to|trailer/i.test(label)) continue;
+    if (!/play|watch|stream/i.test(label) && !/\\/(watch|play)\\//i.test(href)) continue;
     try { el.click(); return true; } catch (e) {}
   }
   return false;
 }`;
 
-// Port of _EXTRACTOR_JS: collect the iframe/embed/direct URLs plus title, year and poster.
+// Port of _EXTRACTOR_JS: collect episode links, playable embeds/files, title, year and poster.
 export const READ_DETAIL_JS = `() => {
-  const urls = [];
+  const abs = (u) => { try { return new URL(u, window.location.href).href; } catch (e) { return u; } };
   const seen = new Set();
+  const urls = [];
   const add = (u) => {
     if (!u) return;
     u = String(u).trim();
-    if (!u || seen.has(u)) return;
-    seen.add(u);
-    try { u = new URL(u, window.location.href).href; } catch (e) {}
-    urls.push(u);
+    if (!u) return;
+    const full = abs(u);
+    if (seen.has(full)) return;
+    seen.add(full);
+    urls.push(full);
   };
-  Array.from(document.querySelectorAll('iframe')).forEach((el) => {
-    add(el.getAttribute('src') || el.getAttribute('data-src') || el.src);
+  // Episode rows first: they are what a TV show needs, and they must not be repeated as players.
+  const episodes = [];
+  const seenEp = new Set();
+  Array.from(document.querySelectorAll('a[href]')).forEach((a) => {
+    const raw = a.getAttribute('href') || '';
+    if (!raw || /^\\s*(#|javascript:|mailto:|tel:)/i.test(raw)) return;
+    const url = abs(raw);
+    if (!/[?&]episode=/i.test(url) && !/\\/(episode|episodes|ep)\\//i.test(url)) return;
+    if (seenEp.has(url)) return;
+    seenEp.add(url);
+    let title = '';
+    const el = a.querySelector('b, strong, h3, h4, [class*="title"], [class*="name"]');
+    if (el) title = (el.textContent || '').trim();
+    if (!title) title = (a.getAttribute('aria-label') || '').trim();
+    if (!title) { const img = a.querySelector('img'); if (img) title = (img.getAttribute('alt') || '').trim(); }
+    if (/^(E|Ep|Episode)\\s*\\d+$/i.test(title)) title = '';
+    episodes.push({ url, title: title.replace(/\\s+/g, ' ').slice(0, 90) });
   });
+  Array.from(document.querySelectorAll('iframe')).forEach((el) => add(el.getAttribute('src') || el.getAttribute('data-src')));
   Array.from(document.querySelectorAll('video')).forEach((el) => {
     add(el.currentSrc || el.getAttribute('src') || el.getAttribute('data-src'));
     Array.from(el.querySelectorAll('source')).forEach((s) => add(s.getAttribute('src')));
   });
-  Array.from(document.querySelectorAll('a[href], button, [data-provider-url]')).forEach((el) => {
-    const d = el.getAttribute('data-provider-url');
-    if (d) add(d);
-    if (el.tagName === 'A') add(el.getAttribute('href'));
-  });
   Array.from(document.querySelectorAll('[data-provider-url]')).forEach((el) => add(el.getAttribute('data-provider-url')));
+  // The frontside's own player route ("/watch/tv/326"), but not an episode link (already listed).
+  Array.from(document.querySelectorAll('a[href]')).forEach((el) => {
+    const raw = el.getAttribute('href') || '';
+    if (!/\\/(watch|player|embed|play)(\\/|\\?|$)/i.test(raw)) return;
+    if (seenEp.has(abs(raw))) return;
+    add(raw);
+  });
   let title = '';
   try { title = (document.querySelector('h1') || {}).textContent || ''; } catch (e) {}
   let year = '';
   try { year = (document.querySelector('h2') || {}).textContent || ''; } catch (e) {}
   let thumb = '';
   try { const m = document.querySelector('meta[property="og:image"]'); if (m) thumb = m.getAttribute('content') || ''; } catch (e) {}
-  return { urls, title: String(title).trim(), year: String(year).trim(), thumb, source: document.domain };
+  return {
+    urls, episodes,
+    title: String(title).replace(/\\s+/g, ' ').trim(),
+    year: String(year).trim(),
+    thumb,
+    docTitle: String(document.title || ''),
+    source: document.domain,
+  };
 }`;
+
+// Runs before the page's own scripts, in every frame. These players never put the stream in the DOM:
+// hls.js fetches it with XHR and hands a blob to <video>. Resource timing is therefore the only
+// place the real URL appears, and reading it there is what lets the app play the video itself
+// instead of showing the site's page.
+export const MEDIA_SCAN_JS = `(function () {
+  if (window.__fmhyMediaScan) return;
+  window.__fmhyMediaScan = 1;
+  var seen = {};
+  var MEDIA = /\\.(m3u8|mp4|mpd|m4v|webm)(?:[?#]|$)/i;
+  var post = function (payload) {
+    try { window.ReactNativeWebView.postMessage(JSON.stringify(payload)); } catch (e) {}
+  };
+  var scan = function () {
+    var list;
+    try { list = performance.getEntriesByType('resource'); } catch (e) { return; }
+    for (var i = 0; i < list.length; i++) {
+      var u = list[i] && list[i].name;
+      if (!u || seen[u]) continue;
+      if (!MEDIA.test(u)) continue;
+      seen[u] = 1;
+      post({ __fmhyMedia: { url: u, page: location.href, hls: /\\.m3u8/i.test(u) } });
+    }
+    // This browser is never seen, so a player that starts here would be heard and not watched.
+    try {
+      var players = document.querySelectorAll('video, audio');
+      for (var j = 0; j < players.length; j++) { if (!players[j].muted) players[j].muted = true; }
+    } catch (e) {}
+  };
+  scan();
+  try { setInterval(scan, 700); } catch (e) {}
+})();
+true;`;
 
 // True while Cloudflare's interstitial is still up. The hidden WebView has to clear it the same way
 // Playwright does: by running the challenge JS, which the page does on its own once it is loaded.

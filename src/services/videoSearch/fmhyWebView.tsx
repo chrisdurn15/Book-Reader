@@ -13,6 +13,7 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { Episode, VideoItem, VideoResult } from '../archiveVideo';
 import {
   CLICK_PLAY_JS,
+  MEDIA_SCAN_JS,
   OPEN_SEARCH_JS,
   READ_CARDS_JS,
   READ_DETAIL_JS,
@@ -20,8 +21,10 @@ import {
   classifyProvider,
   detailUrl,
   episodeLabel,
+  isTrailerUrl,
   playerUrlsForHost,
   searchCandidates,
+  seasonEpisode,
   slugId,
   titleMatches,
   typeSearchExpression,
@@ -45,6 +48,13 @@ type Pending<T> = {
 
 type WebViewHandle = { injectJavaScript: (script: string) => void };
 
+// A media request seen in the page: the stream URL itself plus the page that asked for it, because
+// these CDNs refuse the request without a Referer from the site's own player.
+type MediaHit = { url: string; page: string; hls: boolean };
+
+// A stream the app can play with its own player, and the header the CDN insists on.
+export type ResolvedStream = { url: string; headers: Record<string, string> | undefined };
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -54,8 +64,40 @@ function hostOf(url: string): string {
   return m ? m[1] : url;
 }
 
+// The scheme and host of a URL, used as the Referer these player CDNs require.
+function originOf(url: string): string {
+  const m = url.match(/^(https?:\/\/[^/]+)/i);
+  return m ? m[1] + '/' : '';
+}
+
+// True when both URLs belong to the same site, sub-domains included.
+function sameSiteHost(a: string, b: string): boolean {
+  const x = a.toLowerCase().replace(/:\d+$/, '').replace(/^www\./, '');
+  const y = b.toLowerCase().replace(/:\d+$/, '').replace(/^www\./, '');
+  return x === y || x.endsWith('.' + y) || y.endsWith('.' + x);
+}
+
 function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+// Media the native player can open directly, as opposed to a page that has to be prepared first.
+function isMediaFile(url: string): boolean {
+  return /\.(mp4|m4v|webm|mov|m3u8|mpd)$/i.test(url.split(/[?#]/)[0]);
+}
+
+// Detail pages often have an empty <h1> but a usable <title> ("Red Dwarf — ArrowTV").
+function titleOf(detail: FrontsideDetail | null, fallback: string): string {
+  const own = (detail?.title ?? '').trim();
+  if (own) return own;
+  const doc = (detail?.docTitle ?? '').split(/\s+[|\u2013\u2014-]\s+/)[0].trim();
+  return doc || fallback;
+}
+
+// Year text scraped from a heading can be anything ("Episodes"), so only a real year is kept.
+function yearOf(value: string): string {
+  const m = String(value ?? '').match(/\b(19|20)\d{2}\b/);
+  return m ? m[0] : '';
 }
 
 /**
@@ -72,6 +114,40 @@ class FmhyBridge {
   private loadWaiter: Pending<void> | null = null;
   private seq = 0;
   private queue: Promise<unknown> = Promise.resolve();
+  // Media requests seen since the last navigation. The page scripts report them; see MEDIA_SCAN_JS.
+  private media: MediaHit[] = [];
+
+  clearMedia(): void {
+    this.media = [];
+  }
+
+  /** The best stream URL captured so far: a playlist if one was seen, otherwise a plain file. */
+  bestMedia(): MediaHit | null {
+    return this.media.find((m) => m.hls) ?? this.media.find((m) => /\.mp4/i.test(m.url)) ?? this.media[0] ?? null;
+  }
+
+  /** Waits for a player to fetch its stream, which is the only moment the real URL is visible. */
+  async waitForMedia(timeoutMs: number): Promise<MediaHit | null> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const hit = this.bestMedia();
+      if (hit) return hit;
+      await sleep(500);
+    }
+    return this.bestMedia();
+  }
+
+  /**
+   * Empties the hidden browser. A player left loaded there keeps running — and being heard — after
+   * its stream has been handed to the app's own player.
+   */
+  async blank(): Promise<void> {
+    try {
+      await this.load('about:blank', 6000);
+    } catch {
+      // Already navigating somewhere else.
+    }
+  }
 
   attach(handle: WebViewHandle | null): void {
     this.handle = handle;
@@ -154,6 +230,7 @@ class FmhyBridge {
   async load(url: string, timeoutMs = 25000): Promise<void> {
     const handle = await this.waitForReady();
     this.host = hostOf(url);
+    this.media = [];
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.loadWaiter === waiter) this.loadWaiter = null;
@@ -209,10 +286,17 @@ class FmhyBridge {
   }
 
   onMessage(raw: string): void {
-    let msg: { __fmhy?: string; ok?: boolean; data?: unknown; error?: string } | null = null;
+    let msg: { __fmhy?: string; __fmhyMedia?: MediaHit; ok?: boolean; data?: unknown; error?: string } | null = null;
     try {
       msg = JSON.parse(raw);
     } catch {
+      return;
+    }
+    const media = msg?.__fmhyMedia;
+    if (media && typeof media.url === 'string') {
+      if (this.media.length < 40 && !this.media.some((m) => m.url === media.url)) {
+        this.media.push({ url: media.url, page: typeof media.page === 'string' ? media.page : '', hls: !!media.hls });
+      }
       return;
     }
     const id = msg?.__fmhy;
@@ -309,11 +393,15 @@ export function FmhyWebViewHost() {
         ref.current = (instance as unknown as WebViewHandle) ?? null;
         bridge.attach(ref.current);
       }}
-      style={styles.host}
+      style={visible ? styles.hostShown : styles.host}
       javaScriptEnabled
       domStorageEnabled
       originWhitelist={['*']}
       setSupportMultipleWindows={false}
+      // The players behind these sites refuse to start without this, and a player that never starts
+      // never asks for its stream.
+      allowsInlineMediaPlayback
+      mediaPlaybackRequiresUserAction={false}
       // Desktop Chrome UA, matching the headless extractor: the frontsides serve their richer
       // result markup to it, and Cloudflare treats a bare app UA as a bot.
       userAgent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -325,6 +413,12 @@ export function FmhyWebViewHost() {
         return !req.isTopFrame || bridge.allowsNavigation(req.url);
       }}
       onLoadEnd={() => bridge.onLoadEnd()}
+      // Watches resource timings in every frame so the stream URL the player fetches can be read
+      // back. iOS injects into iframes too; on Android only the top frame is reached, which is why
+      // the resolver re-opens an embed as the page itself.
+      injectedJavaScriptBeforeContentLoaded={MEDIA_SCAN_JS}
+      injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
+      injectedJavaScriptForMainFrameOnly={false}
       // No onError/onHttpError handler on purpose: Cloudflare serves its challenge with 403/503, and
       // rejecting the load there would abort before the challenge JS has a chance to run.
       onMessage={(event: WebViewMessageEvent) => bridge.onMessage(event.nativeEvent.data)}
@@ -379,20 +473,32 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
   const pageUrl = detailUrl(fs, card.id);
   await bridge.load(pageUrl);
   if (!(await waitForRender(8000))) return null;
+  // Detail pages carry a human check just as often as search pages do.
+  await passChallengeIfNeeded();
   // Players mount lazily, so click a Play control a couple of times while polling.
   const deadline = Date.now() + 14000;
   let clicks = 0;
   while (Date.now() < deadline) {
     const detail = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000);
-    const urls = playerUrlsForHost(detail?.urls, fs.domain);
-    if (urls.length > 0) {
-      return {
-        urls,
-        title: detail.title || card.title,
-        year: detail.year || card.year || '',
-        thumb: detail.thumb || '',
-        source: detail.source || fs.domain,
-      };
+    if (detail) {
+      // A trailer iframe is playable, so it would otherwise be offered as the film itself.
+      const players = playerUrlsForHost(detail.urls, fs.domain).filter((u) => !isTrailerUrl(u));
+      // When the player is an embed on another host, the frontside's own "/watch/…" page is just a
+      // wrapper around it: offering both would list the same stream twice.
+      const external = players.filter((u) => !sameSiteHost(hostOf(u), fs.domain));
+      const usable = external.length > 0 ? external : players;
+      const episodes = (Array.isArray(detail.episodes) ? detail.episodes : []).filter((e) => e.url && !isTrailerUrl(e.url));
+      // A show's page lists its episodes: that alone is a complete result, no embed needed.
+      if (episodes.length > 0 || usable.length > 0) {
+        return {
+          urls: usable,
+          episodes,
+          title: titleOf(detail, card.title),
+          year: yearOf(detail.year) || yearOf(card.year),
+          thumb: detail.thumb || '',
+          source: detail.source || fs.domain,
+        };
+      }
     }
     if (clicks < 2) {
       clicks++;
@@ -406,9 +512,16 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
     }
     await sleep(700);
   }
-  // Last resort: hand back the site's own movie page. It opens in the in-app browser, where the
-  // site's player does work even when its embed URL cannot be read out of the DOM.
-  return { urls: [pageUrl], title: card.title, year: card.year || '', thumb: '', source: fs.domain, page: true };
+  // Last resort: hand back the site's own movie page, which is prepared when it is played.
+  return {
+    urls: [pageUrl],
+    episodes: [],
+    title: card.title,
+    year: yearOf(card.year),
+    thumb: '',
+    source: fs.domain,
+    page: true,
+  };
 }
 
 async function passChallengeIfNeeded(): Promise<void> {
@@ -533,6 +646,68 @@ export async function searchFmhyOnDevice(
   });
 }
 
+// Streams already read out of a page, so replaying an episode does not load the site again.
+const resolvedStreams = new Map<string, ResolvedStream>();
+
+/**
+ * Turns a frontside player page into a stream the app's own player can open. This runs in the
+ * hidden browser: the page is loaded, the person ticks a human check if the site asks for one, the
+ * player is started, and the media request it makes is read back. Returns null when the site keeps
+ * its stream where the DOM cannot see it, and the page is then shown in the in-app browser instead.
+ */
+export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream | null> {
+  const cached = resolvedStreams.get(pageUrl);
+  if (cached) return cached;
+  if (!bridge.isMounted()) return null;
+  return bridge.run(async () => {
+    try {
+      await bridge.load(pageUrl);
+      if (!(await waitForRender(12000))) return null;
+      await passChallengeIfNeeded();
+      // Most of these pages start their player on their own, so wait for that first. Clicking Play
+      // before it has had the chance can navigate away from the episode that was chosen.
+      let hit = await bridge.waitForMedia(6000);
+      if (!hit) {
+        try {
+          await bridge.evalInPage<boolean>(CLICK_PLAY_JS, 3000);
+        } catch {
+          // No play control on this page.
+        }
+        hit = await bridge.waitForMedia(8000);
+      }
+      if (!hit) {
+        // Their player usually lives in a cross-origin iframe, which the media scanner only sees on
+        // iOS. Opening that frame as the page puts its requests in front of us everywhere.
+        const detail = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000).catch(() => null);
+        const frame = (detail?.urls ?? []).find((u) => u !== pageUrl && !isTrailerUrl(u) && !isMediaFile(u));
+        if (frame) {
+          await bridge.load(frame);
+          await passChallengeIfNeeded();
+          try {
+            await bridge.evalInPage<boolean>(CLICK_PLAY_JS, 3000);
+          } catch {
+            // Nothing to click on the embed page.
+          }
+          hit = await bridge.waitForMedia(12000);
+        }
+      }
+      if (!hit) return null;
+      const out: ResolvedStream = {
+        url: hit.url,
+        // Without a Referer from the player's own site these CDNs answer 403.
+        headers: hit.page ? { Referer: originOf(hit.page) } : undefined,
+      };
+      resolvedStreams.set(pageUrl, out);
+      return out;
+    } catch {
+      return null;
+    } finally {
+      // The page's own player is not needed any more, and leaving it running would be heard.
+      await bridge.blank();
+    }
+  });
+}
+
 export async function loadFmhyItemOnDevice(id: string): Promise<VideoItem> {
   let detail = details.get(id);
   if (!detail) {
@@ -542,25 +717,60 @@ export async function loadFmhyItemOnDevice(id: string): Promise<VideoItem> {
     const freshId = fresh.results[0]?.id;
     detail = details.get(id) ?? (freshId ? details.get(freshId) : undefined);
   }
-  if (!detail || detail.urls.length === 0) throw new Error('frontsideo returned no playable URLs for this result.');
+  if (!detail || (detail.urls.length === 0 && detail.episodes.length === 0)) {
+    throw new Error('frontsideo returned nothing playable for this result.');
+  }
 
-  const episodes: Episode[] = detail.urls.map((url, i) => ({
-    key: 'fmhy:' + id + ':' + i,
-    itemId: id,
-    file: detail.title || id,
-    title: detail.page ? 'Open on ' + detail.source : episodeLabel(url, i),
-    season: null,
-    episode: null,
-    url,
-    size: null,
-    seconds: null,
-  }));
+  const episodes: Episode[] = [];
+  const add = (ep: Episode) => {
+    if (episodes.some((e) => e.url === ep.url)) return;
+    episodes.push({ ...ep, key: 'fmhy:' + id + ':' + episodes.length });
+  };
+
+  // 1) One row per episode of a show. `needsStream` marks a player page that has to be turned into
+  //    a stream before the app's own player can open it.
+  for (const ep of detail.episodes) {
+    const se = seasonEpisode(ep.url);
+    add({
+      key: '',
+      itemId: id,
+      file: ep.url,
+      title: ep.title || (se.episode != null ? 'Episode ' + se.episode : 'Episode'),
+      season: se.season,
+      episode: se.episode,
+      url: ep.url,
+      size: null,
+      seconds: null,
+      needsStream: true,
+    });
+  }
+  // 2) Whatever else the page offers: a real media file plays as it is, an embed is prepared the
+  //    same way an episode is.
+  detail.urls.forEach((url, i) => {
+    add({
+      key: '',
+      itemId: id,
+      file: detail.page ? detail.title || id : url,
+      title: detail.page ? 'Open on ' + detail.source : episodeLabel(url, i),
+      season: null,
+      episode: null,
+      url,
+      size: null,
+      seconds: null,
+      needsStream: !isMediaFile(url),
+    });
+  });
 
   return {
     id,
     title: detail.title || id,
-    year: detail.year,
-    description: 'From frontsideo "' + detail.source + '" (' + (classifyProvider(detail.urls) ?? 'link') + ').',
+    year: yearOf(detail.year),
+    description:
+      'From frontsideo "' +
+      detail.source +
+      '" (' +
+      (classifyProvider(detail.urls) ?? 'link') +
+      '). The hidden browser only appears if the site asks for a human check.',
     publicDomain: false,
     episodes,
   };
@@ -575,4 +785,6 @@ const styles = StyleSheet.create({
   // Zero-sized but still mounted: WKWebView/Android WebView refuse to run scripts while hidden with
   // display:none, so this stays laid out at 0x0 with no opacity.
   host: { position: 'absolute', width: 0, height: 0, opacity: 0 },
+  // While the person is being asked to tick a check, the browser has to be big enough to show it.
+  hostShown: { flex: 1, backgroundColor: '#000' },
 });

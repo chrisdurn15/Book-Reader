@@ -26,6 +26,9 @@ export type Episode = {
   url: string;
   size: number | null;
   seconds: number | null;
+  // `url` is a player page rather than a media file: the stream has to be read out of it before the
+  // app's own player can open it. Only the frontside source produces these.
+  needsStream?: boolean;
 };
 
 export type VideoItem = {

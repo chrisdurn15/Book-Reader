@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
-import { FmhyWebViewHost } from '../services/videoSearch/fmhyWebView';
+import { FmhyWebViewHost, resolveFmhyStream } from '../services/videoSearch/fmhyWebView';
 import { type VideoSource } from '../services/videoSearch/fmhy';
 import {
   cancelDownload,
@@ -33,7 +33,9 @@ import {
 } from '../services/archiveVideo';
 
 type Tab = VideoKind | 'saved';
-type Track = { key: string; title: string; uri: string };
+// `needsStream` marks a row whose URI is a frontside player page: the stream is read out of it in
+// the hidden browser first, and only then handed to the app's own player.
+type Track = { key: string; title: string; uri: string; needsStream?: boolean };
 const TABS: { key: Tab; label: string }[] = [
   { key: 'movies', label: 'Movies' },
   { key: 'tv', label: 'TV shows' },
@@ -133,9 +135,14 @@ export default function VideosScreen() {
   // Embeds and provider pages are ordinary web pages, not media files, so they are opened in an
   // in-app WebView instead of the native player.
   const [webPage, setWebPage] = useState<string | null>(null);
+  // While a frontside player page is being turned into a stream, so the wait is visible.
+  const [resolving, setResolving] = useState('');
   // Whether the current web source ever started playing; drives the fallback to the next source.
   const [webState, setWebState] = useState<'loading' | 'playing' | 'stalled' | 'verify'>('loading');
   const playerWebRef = useRef<WebView<{}>>(null);
+  // Bumped whenever playback is started or stopped, so a slow stream lookup cannot start playing
+  // after the person has already closed the player.
+  const playToken = useRef(0);
   const probeSeq = useRef(0);
   const probeWaiters = useRef(new Map<string, (state: PlayerProbe | null) => void>());
 
@@ -143,6 +150,14 @@ export default function VideosScreen() {
     if (status === 'readyToPlay' && wantPlay) {
       setWantPlay(false);
       player.play();
+    }
+    // A stream read out of a site can still be refused by its CDN (expired signature, hotlink
+    // check). The site's own page is then the only thing left that plays it.
+    if (status === 'error' && nowPlaying?.needsStream && !webPage) {
+      setWantPlay(false);
+      setResolving('');
+      setWebState('loading');
+      setWebPage(nowPlaying.uri);
     }
   });
 
@@ -226,7 +241,8 @@ export default function VideosScreen() {
     let sawFrame = false;
     let settled = false;
     let verifying = false;
-    setWebState('loading');
+    // webState is set to 'loading' by whoever opens the page; setting it here as well would be a
+    // state update during the effect's own render pass.
 
     const check = async () => {
       if (cancelled || settled) return;
@@ -290,11 +306,9 @@ export default function VideosScreen() {
     const index = playlist.index + 1;
     const next = playlist.tracks[index];
     setPlaylist({ tracks: playlist.tracks, index });
-    // The next row may be an embed page rather than a media file; hand it to the in-app browser.
-    if (!isDirectMediaUrl(next.uri)) {
-      setWantPlay(false);
-      setWebState('loading');
-      setWebPage(next.uri);
+    // The next row may be an embed page rather than a media file; that has to go through play().
+    if (next.needsStream || !isDirectMediaUrl(next.uri)) {
+      void play(playlist.tracks, index);
       return;
     }
     setWantPlay(true);
@@ -406,7 +420,42 @@ export default function VideosScreen() {
 
   async function play(tracks: Track[], index: number) {
     const track = tracks[index];
+    const token = ++playToken.current;
     setPlaylist({ tracks, index });
+    // Frontside rows are player pages, not media files. Read the real stream out of the page in the
+    // hidden browser — the person only sees it if the site asks for a human check — and play that
+    // in the app's own player.
+    if (track.needsStream && !savedByKey.has(track.key)) {
+      setWantPlay(false);
+      player.pause();
+      setWebPage(null);
+      setWebState('loading');
+      setResolving(track.title);
+      let stream: Awaited<ReturnType<typeof resolveFmhyStream>> = null;
+      try {
+        stream = await resolveFmhyStream(track.uri);
+      } catch {
+        stream = null;
+      }
+      // Closing the player while the page was being read cancels this attempt.
+      if (token !== playToken.current) return;
+      setResolving('');
+      if (stream) {
+        setWantPlay(true);
+        try {
+          await player.replaceAsync({ uri: stream.url, headers: stream.headers });
+          if (token !== playToken.current) return;
+          player.play();
+          return;
+        } catch {
+          setWantPlay(false);
+        }
+      }
+      // The site kept its stream to itself: its own page is then the only thing that plays.
+      setWebState('loading');
+      setWebPage(track.uri);
+      return;
+    }
     // The frontsides hand back embed and provider *pages*, not media files. expo-video would fail on
     // those, so they go to the in-app browser, which can actually play them.
     if (!isDirectMediaUrl(track.uri)) {
@@ -432,7 +481,12 @@ export default function VideosScreen() {
     // Downloaded episodes play from the phone, the rest stream.
     const tracks = item.episodes.map((e) => {
       const local = savedByKey.get(e.key);
-      return { key: e.key, title: [epLabel(e.season, e.episode), e.title].filter(Boolean).join(' · '), uri: local ? savedUri(local) : e.url };
+      return {
+        key: e.key,
+        title: [epLabel(e.season, e.episode), e.title].filter(Boolean).join(' · '),
+        uri: local ? savedUri(local) : e.url,
+        needsStream: !local && e.needsStream,
+      };
     });
     void play(tracks, Math.max(0, tracks.findIndex((t) => t.key === ep.key)));
   }
@@ -451,10 +505,12 @@ export default function VideosScreen() {
   }
 
   function stopPlaying() {
+    playToken.current++;
     setWantPlay(false);
     player.pause();
     setPlaylist(null);
     setWebPage(null);
+    setResolving('');
     setWebState('loading');
   }
 
@@ -538,7 +594,7 @@ export default function VideosScreen() {
 
   // ---------- player ----------
 
-  const playerBlock = nowPlaying && !webPage && (
+  const playerBlock = nowPlaying && !webPage && !resolving && (
     <View style={{ backgroundColor: '#000' }}>
       <VideoView player={player} style={styles.video} fullscreenOptions={{ enable: true }} contentFit="contain" />
       <View style={[styles.nowRow, { backgroundColor: theme.bar }]}>
@@ -558,6 +614,22 @@ export default function VideosScreen() {
           <Switch value={autoplay} onValueChange={toggleAutoplay} />
         </View>
       )}
+    </View>
+  );
+
+  // Shown in the player's place while a site's player page is being read for its stream.
+  const resolvingBlock = !!resolving && (
+    <View style={[styles.resolvingRow, { backgroundColor: theme.bar, borderColor: theme.muted + '33' }]}>
+      <ActivityIndicator color={theme.muted} size="small" />
+      <View style={{ flex: 1 }}>
+        <Text numberOfLines={1} style={{ color: theme.text, fontWeight: '600' }}>
+          {resolving}
+        </Text>
+        <Text style={{ color: theme.muted, fontSize: 13 }}>Finding the stream…</Text>
+      </View>
+      <Pressable onPress={stopPlaying} hitSlop={10}>
+        <Text style={{ color: theme.text, fontWeight: '700' }}>Stop</Text>
+      </Pressable>
     </View>
   );
 
@@ -683,6 +755,7 @@ export default function VideosScreen() {
       </View>
 
       {playerBlock}
+      {resolvingBlock}
 
       {showingItem ? (
         itemLoading ? (
@@ -776,7 +849,7 @@ export default function VideosScreen() {
               }}
               renderItem={({ item: r }) => (
                 <Pressable onPress={() => void openItem(r.id)} style={[styles.resultRow, { borderColor: theme.muted + '22' }]}>
-                  <Image source={{ uri: r.thumb }} style={[styles.thumb, { backgroundColor: theme.bar }]} resizeMode="cover" />
+                  <Image source={r.thumb ? { uri: r.thumb } : undefined} style={[styles.thumb, { backgroundColor: theme.bar }]} resizeMode="cover" />
                   <View style={{ flex: 1 }}>
                     <Text numberOfLines={2} style={{ color: theme.text, fontWeight: '600', fontSize: 15 }}>
                       {r.title}
@@ -868,6 +941,7 @@ const styles = StyleSheet.create({
   smallBtn: { paddingVertical: 7, paddingHorizontal: 12, borderRadius: 8 },
   video: { width: '100%', aspectRatio: 16 / 9 },
   nowRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 10 },
+  resolvingRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth },
   // Full-screen in-app browser for embed / provider pages.
   webOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#000' },
   webHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingTop: 8, paddingBottom: 10 },

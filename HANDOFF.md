@@ -23,10 +23,10 @@ and the app does not need it.
 Last commits (newest first):
 
 ```
+c751def feat(video): look for an episode on another site before falling back
 cff9666 feat(video): list every season, and retry a player that found no source
+7deefb6 docs: record the phone result, the backends, and the season API in the handoff
 34e1f97 feat(video): log the captured-stream path for the phone
-131f7b2 fix(video): draw the human-check panel above the list
-c33d9d5 fix(video): re-read a stream whose signature expired
 ```
 
 - `npx tsc --noEmit` clean; `npx expo lint` adds no new findings (one pre-existing `WebView<{}>` warning
@@ -61,8 +61,19 @@ then the video plays in `expo-video`. The in-app WebView overlay is only a fallb
    and reads the media request out of `performance.getEntriesByType('resource')`. The app then plays that
    URL in `expo-video` with the header the CDN demands. The hidden browser mutes its players and then
    blanks the page (otherwise you hear a video nobody can see).
-4. **Fallback**: if no stream is found, or the player reports an error, the site's own page opens in the
-   in-app WebView overlay with the existing watchdog (probe `<video>`, tick-a-check hint, next source).
+4. **Fallback, in order.** When no stream is read, `resolveFmhyStreamElsewhere()` tries the *same
+   episode on another frontside* (step 5). Only when every site has nothing does the app stop and say so
+   — it offers the site's own page in the in-app WebView overlay (with the existing watchdog) instead of
+   opening it, because a site that could not serve the episode to the app generally cannot serve it to
+   its own page either.
+5. **Second site** (`resolveFmhyStreamElsewhere`): the frontsides address a show by the same TMDB id, so
+   `/tv/<tmdbId>` (then `/series/<tmdbId>`) is opened directly — no search. The page must name the show
+   (`titleMatches`), must list the same season/episode (`seasonEpisode`), and its player must not be the
+   one that just failed (`triedPlayers`, so a clone sharing `player.cinezo.live` is dropped in seconds).
+   Bounded to `ALTERNATIVE_SITES = 3`, `bridge.load(url, 12000)`, a 40s deadline and a `stopped()`
+   callback so tapping another episode ends it at once. A win is remembered under both page URLs.
+   **Verified with Playwright only** (cinezo.st is skipped as the shared player; flystream has the
+   episode but only a trailer) — not yet seen on the phone.
 
 0. **Seasons** (`allEpisodes` in `fmhyWebView.tsx`): the TMDB-backed frontsides keep their episode data
    in JSON on their own origin — `/api/tv-seasons?id=<tmdbId>` and `/api/tv-episodes?id=<tmdbId>&season=<n>`
@@ -83,16 +94,33 @@ then the video plays in `expo-video`. The in-app WebView overlay is only a fallb
   (the site) from "the CDN refused the app's player" (the header/URL).
 - **The player's backends are load-balanced and refuse in windows.** A failing episode logged
   `embed stayed silent (no media request seen)`, and the embed's own DOM said *"No working sources
-  found… Retry"* — while the same episode number, minutes later, played. The cinezo player asks
-  `q.vidgold.vip` (returns `{"source":null}` for everything from outside the page), `punkflix.net/tv/<id>/<s>/<e>.json`
-  (403/404/502 depending on the minute, `media.punkflix.net` signed URLs when it answers) and
-  `proxy.yenime.net` / `proxy1.flikhub.net` (CORS-blocked from headless Chromium). So **a failed capture
-  is usually transient, not a missing episode**: `RETRY_PLAYER_JS` clicks that Retry button and waits
-  again before falling back. The app itself plays the very same `.m3u8` fine.
-- **A show's page holds one season only.** Never trust the detail page's episode anchors for anything but
-  the URL shape; `/api/tv-seasons` + `/api/tv-episodes` (see step 0) is the complete list. The same JSON
-  rescues a page that rendered no list at all — that is what made a real 3-episode show show up as one
-  "Open on arrowtv.net" row.
+  found… Retry"* — while S12 E2 played from a completely different CDN minutes later
+  (`a2.whysosigmabro.cfd/api?d=…&seg=index.m3u8`, note the URL does not *end* in `.m3u8`). The cinezo
+  player asks `q.vidgold.vip` (returns `{"source":null}` for everything from outside the page),
+  `punkflix.net/tv/<id>/<s>/<e>.json` (403/404/502 depending on the minute, `media.punkflix.net`
+  signed URLs when it answers) and `proxy.yenime.net` / `proxy1.flikhub.net` (CORS-blocked from
+  headless Chromium). **So a silent embed means that site has nothing for that episode right now** —
+  its own watch page will show the same "no working sources", which is why the in-app browser is not
+  a fallback worth taking silently.
+- **A retry does not fix it; another site might.** Probed S1E6 across the ranked list with Playwright:
+  `cinezo.st` is the same show (`/tv/326`, same TMDB id) and the same player
+  (`player.cinezo.live/embed/tv/326/1/6`, *identical* punkflix hash for S1E1) → no help; `flystream.net`
+  has the same show and the same episode links but only ever serves
+  `flystream.net/api/imdb-trailer-media/…mp4` (an IMDb **trailer**) even after clicking Play;
+  `atlantic.bz` has cards but no reachable player; `shuttletv.pk`, `sweetfox.st`, `cinelite.st`,
+  `7movies.mn` return no cards for the app's search URLs at all. Hence
+  `resolveFmhyStreamElsewhere()`: skip a site whose player is the one that just failed (shared player
+  = shared backends, verified to trigger in seconds on cinezo.st), and otherwise try the same
+  season/episode from `/tv/<tmdbId>` — no searching, so it is cheap.
+- **Trailer or episode?** Frontsides host their own trailers as ordinary media files
+  (`/api/imdb-trailer-media/<imdbId>.mp4`), so neither the DOM filter nor the captured media tells
+  them apart by extension. `isTrailerUrl()` matches `[/_.-]trailers?(…)|imdb-video.media-imdb.com` and
+  both the detail reader and `bestMedia()` drop them. Without this a site like flystream would have
+  "played" its trailer as the episode.
+- **A show's page holds one season only.** Never trust the detail page's episode anchors for anything
+  but the URL shape; `/api/tv-seasons` + `/api/tv-episodes` (see step 0) is the complete list. The same
+  JSON rescues a page that rendered no list at all — that is what made a real 3-episode show show up as
+  one "Open on arrowtv.net" row.
 - **The stream is never in the DOM.** Players use hls.js: the URL only ever appears as a network request.
   Resource timing is the way to see it. `READ_DETAIL_JS` can never return it.
 - **The CDN requires a Referer.** For `media.punkflix.net` (the cinezo player behind arrowtv.net):
@@ -186,28 +214,34 @@ Also note: PowerShell mangles backticks and `$` in inline JS — write script fi
 
 1. **Native playback: verified.** Red Dwarf S1E1 played on the phone from a captured
    `media.punkflix.net/…/index.m3u8` (`Referer: https://player.cinezo.live/`, logged as
-   `[fmhy] stream is playing`) — the CDN does honour `VideoSource.headers` for segments. What is left
-   is the *transient* failure: when the player's backends all refuse in one window the app falls back to
-   the site's page. `RETRY_PLAYER_JS` now asks the player again first, but that path is **not yet
-   confirmed on the phone** — the next log to look for is
-   `asked the player to retry its sources` followed by `stream played after a retry`.
-2. **Season browsing: done** (see step 0), verified with Playwright, **not yet seen on the phone**. A
+   `[fmhy] stream is playing`) — the CDN does honour `VideoSource.headers` for segments. S12 E2 later
+   played from a different CDN (`a2.whysosigmabro.cfd`), so the captured URL is not always a `.m3u8`
+   *path*: it can be an API URL whose `seg=` parameter names the playlist.
+2. **Broken episodes are the remaining problem, and they are the sites', not the app's.** S1E6, S2E1,
+   S2E2 never found a source on arrowtv while S12E2 did, and the player itself said "No working
+   sources found". The app now (a) retries the player once, (b) tries the same episode on other
+   frontsides, (c) asks instead of opening a page that cannot play. **Not yet confirmed on the phone**:
+   look for `looking for show <id> on …`, `… has it at …`, and either `played it:` or
+   `no other site has show <id>`.
+3. **Season browsing: done** (see step 0), verified with Playwright, **not yet seen on the phone**. A
    long show (Red Dwarf: 73 rows) is one scroll now; if the list feels slow, `allEpisodes()` fetches
    every season eagerly and could be made lazy per season.
-3. **Other sites.** Only arrowtv.net (cinezo/punkflix) has been traced end to end, and the season API is
-   arrowtv's own shape — other frontsides may expose no `/api/tv-*` at all, in which case the DOM list is
-   all there is (the code handles that: `allEpisodes` returns `[]`). 7movies.mn needs a real search
-   route; catflix.mov needs a Turnstile token (`cap-token`) and answers nothing without it.
-   `fmhySources.ts` ranks automatically, so the list itself should not need hand-editing — but the
-   extraction may need the media-scan or iframe fallback tuned per player family.
-4. **`MAX_DETAIL_PAGES = 3` / `DEVICE_FRONTSIDES = 3`** are the current on-device limits; a search can
+4. **Other sites.** Only arrowtv.net and its clone cinezo.st (cinezo/punkflix player) have been traced
+   end to end, and the season API is arrowtv's own shape — other frontsides may expose no `/api/tv-*`
+   at all, in which case the DOM list is all there is (`allEpisodes` returns `[]`). 7movies.mn needs a
+   real search route; catflix.mov needs a Turnstile token (`cap-token`) and answers nothing without it;
+   shuttletv.pk / sweetfox.st / cinelite.st returned no cards for any search URL; atlantic.bz has cards
+   but no reachable player; flystream.net has the shows and episodes but serves only IMDb trailers.
+   Those five are what a second-site retry has to work with, so it will usually fail fast today.
+   `fmhySources.ts` ranks automatically, so the list itself should not need hand-editing.
+5. **`MAX_DETAIL_PAGES = 3` / `DEVICE_FRONTSIDES = 3`** are the current on-device limits; a search can
    legitimately need more, at the cost of time.
-5. **Remote extractor** still exists (`EXPO_PUBLIC_FMHY_API_URL`, `fmhy-extractor/server.py`). It returns
+6. **Remote extractor** still exists (`EXPO_PUBLIC_FMHY_API_URL`, `fmhy-extractor/server.py`). It returns
    plain URLs, not `needsStream` rows, so it still routes to the overlay. If the user ever runs it again,
    port the capture logic (`performance` scan) into `engine.py` so both paths behave the same.
-6. Untracked scratch files exist in the repo (`test_*.js`, `7m.html`, `_pbtest/`, `vite*.js`, …). They
+7. Untracked scratch files exist in the repo (`test_*.js`, `7m.html`, `_pbtest/`, `vite*.js`, …). They
    were left alone on purpose. `_commit_msg.txt` is reused as the commit-message buffer.
-7. **The search that opens an item is still the slow part** (≈60s budget, 22s per site); the phone log
+8. **The search that opens an item is still the slow part** (≈60s budget, 22s per site); the phone log
    showed a search that reached arrowtv and worked, but nothing measures how often it does.
 
 ## Files that matter

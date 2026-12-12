@@ -1,5 +1,10 @@
 # HANDOFF NOTE - fmhy-extractor background server
 
+> **STALE (kept for history).** The native boot launcher and the `FmhyReadyHint` wiring described
+> below were removed from the app; it no longer starts this server at all. See `../../HANDOFF.md` in
+> the repository root for how the video feature works now. `server.py` itself is still functional and
+> is used only when `EXPO_PUBLIC_FMHY_API_URL` is set.
+
 **Status:** WORK COMPLETED and verified. (This note was written while the server was still under repair.)
 **Author:** assistant.
 **Next agent:** server.py is clean and correct. Nothing to fix here.

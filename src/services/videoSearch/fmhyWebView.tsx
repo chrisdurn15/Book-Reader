@@ -20,9 +20,10 @@ import {
   classifyProvider,
   detailUrl,
   episodeLabel,
-  playerUrls,
-  searchUrl,
+  playerUrlsForHost,
+  searchCandidates,
   slugId,
+  titleMatches,
   type Frontside,
   type FrontsideCard,
   type FrontsideDetail,
@@ -30,7 +31,7 @@ import {
 
 // How many frontsides to try on the device. Each one costs a page load plus render wait, so this is
 // deliberately short: the remote extractor (when configured) walks the whole list instead.
-const DEVICE_FRONTSIDES = 3;
+const DEVICE_FRONTSIDES = 2;
 // Upper bound on detail pages opened per search, so a slow site cannot hold the UI hostage.
 const MAX_DETAIL_PAGES = 3;
 
@@ -264,35 +265,41 @@ export function fmhyOnDeviceAvailable(): boolean {
   return bridge.isMounted();
 }
 
-async function waitForRender(timeoutMs = 15000): Promise<void> {
+async function waitForRender(timeoutMs = 10000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
       const state = await bridge.evalInPage<{ ready: boolean; challenge: boolean }>(READ_PAGE_STATE_JS, 4000);
-      if (state && state.ready && !state.challenge) return;
+      if (state && state.ready && !state.challenge) return true;
     } catch {
       // Page still navigating; try again.
     }
     await sleep(600);
   }
+  return false;
 }
 
-async function readCards(): Promise<FrontsideCard[]> {
-  // The result grid is filled in by the SPA after the document is ready, so poll for a moment
-  // instead of reading once and giving up on an empty list.
-  const deadline = Date.now() + 8000;
-  let cards: FrontsideCard[] = [];
+/**
+ * Reads result cards until one of them actually matches the query. This matters: the home page
+ * renders its trending grid immediately, so returning the first non-empty read is what made
+ * "red dwarf" come back as The Mentalist and Loki. The search results replace that grid a moment
+ * later, once the SPA has applied ?q=.
+ */
+async function readCards(query: string): Promise<FrontsideCard[]> {
+  const deadline = Date.now() + 12000;
   while (Date.now() < deadline) {
     try {
       const found = await bridge.evalInPage<FrontsideCard[]>(READ_CARDS_JS, 5000);
-      if (Array.isArray(found) && found.length > 0) return found;
-      if (Array.isArray(found)) cards = found;
+      if (Array.isArray(found) && found.length > 0) {
+        const hits = found.filter((c) => titleMatches(c.title, query));
+        if (hits.length > 0) return hits;
+      }
     } catch {
       // Not ready yet.
     }
-    await sleep(800);
+    await sleep(700);
   }
-  return cards;
+  return [];
 }
 
 async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDetail | null> {
@@ -307,7 +314,7 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
   const deadline = Date.now() + 9000;
   while (Date.now() < deadline) {
     const detail = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000);
-    const urls = playerUrls(detail?.urls);
+    const urls = playerUrlsForHost(detail?.urls, fs.domain);
     if (urls.length > 0) {
       return {
         urls,
@@ -337,36 +344,54 @@ export async function searchFmhyOnDevice(
     const results: VideoResult[] = [];
     const tried: string[] = [];
     let opened = 0;
+    // Whole-search budget: three candidate URLs per site would otherwise be able to run for minutes.
+    const deadline = Date.now() + 45000;
 
     for (const fs of FRONTSIDES.slice(0, DEVICE_FRONTSIDES)) {
       if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
-      try {
-        await bridge.load(searchUrl(fs, q));
-        await waitForRender();
-        const usable = await readCards();
-        tried.push(fs.name + ': ' + usable.length + ' card(s)');
-        for (const card of usable) {
-          if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
-          opened++;
-          try {
-            const detail = await openCard(fs, card);
-            if (!detail) continue;
-            const id = slugId(detail.title || card.title, q);
-            details.set(id, detail);
-            results.push({
-              id,
-              title: detail.title || card.title,
-              year: detail.year || card.year || '',
-              runtime: '',
-              publicDomain: false,
-              thumb: detail.thumb || '',
-            });
-          } catch (e) {
-            tried.push(fs.name + ' detail: ' + messageOf(e));
+      if (Date.now() > deadline) break;
+      // Try the search URL variants until one returns cards that actually match the query. A site
+      // that ignores ?q= still renders its trending grid, and those cards are not search results.
+      let cards: FrontsideCard[] = [];
+      for (const url of searchCandidates(fs, q)) {
+        if (signal?.aborted || Date.now() > deadline) break;
+        try {
+          await bridge.load(url);
+          if (!(await waitForRender())) {
+            tried.push(fs.name + ': did not render');
+            continue;
           }
+          const hits = await readCards(q);
+          tried.push(fs.name + ': ' + hits.length + ' match');
+          if (hits.length > 0) {
+            cards = hits;
+            break;
+          }
+        } catch (e) {
+          tried.push(fs.name + ': ' + messageOf(e));
         }
-      } catch (e) {
-        tried.push(fs.name + ': ' + messageOf(e));
+      }
+      for (const card of cards) {
+        if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
+        if (Date.now() > deadline) break;
+        opened++;
+        try {
+          const detail = await openCard(fs, card);
+          if (!detail) continue;
+          const id = slugId(detail.title || card.title, q);
+          if (results.some((r) => r.id === id)) continue;
+          details.set(id, detail);
+          results.push({
+            id,
+            title: detail.title || card.title,
+            year: detail.year || card.year || '',
+            runtime: '',
+            publicDomain: false,
+            thumb: detail.thumb || '',
+          });
+        } catch (e) {
+          tried.push(fs.name + ' detail: ' + messageOf(e));
+        }
       }
     }
 

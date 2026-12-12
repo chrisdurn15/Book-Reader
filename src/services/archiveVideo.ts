@@ -291,6 +291,15 @@ export function formatSize(bytes: number | null): string {
   return Math.max(1, Math.round(bytes / 1e6)) + ' MB';
 }
 
+// Archive and Commons links point at a media file. Frontside links are player/embed pages with no
+// media extension, and downloading one yields an HTML file the player cannot open (and some redirect
+// to app-store URLs, which killed the app). Downloads are only offered for real media.
+export function isDirectMediaUrl(url: string): boolean {
+  if (/^file:/i.test(url)) return true;
+  const path = url.split(/[?#]/)[0];
+  return /\.(mp4|m4v|webm|mov|m3u8|mp3|m4a|aac|ogg|ogv)$/i.test(path);
+}
+
 export function formatDuration(seconds: number | null): string {
   if (!seconds) return '';
   const m = Math.round(seconds / 60);
@@ -381,6 +390,11 @@ export function queueDownloads(eps: Episode[], itemTitle: string) {
   for (const ep of eps) {
     const st = states[ep.key];
     if (have.has(ep.key) || (st && !st.error)) continue;
+    // Safety net: player pages are HTML, so never hand them to the file downloader.
+    if (!isDirectMediaUrl(ep.url)) {
+      console.warn('[videos] not downloading a player page:', ep.url);
+      continue;
+    }
     states[ep.key] = { pct: 0, queued: true };
     queue.push({ ep, itemTitle });
   }

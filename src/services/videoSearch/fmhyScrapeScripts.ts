@@ -81,6 +81,44 @@ export function episodeLabel(url: string, index: number): string {
   return what + ' ' + (index + 1);
 }
 
+// A frontside that ignores the query still renders its trending grid, which is how "red dwarf" came
+// back as The Mentalist and Loki. A result card is only accepted when its title contains a query word.
+export function titleMatches(title: string, query: string): boolean {
+  const words = query.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const wanted = words.filter((w) => w.length >= 3);
+  if (wanted.length === 0) return true;
+  const hay = title.toLowerCase();
+  return wanted.some((w) => hay.includes(w));
+}
+
+// Search URLs differ per frontside and have changed over time, so try the configured pattern first
+// and then the common alternatives before deciding the site has no results for the query.
+export function searchCandidates(fs: Frontside, query: string): string[] {
+  const q = encodeURIComponent(query);
+  const urls = [
+    searchUrl(fs, query),
+    `https://${fs.domain}/search?q=${q}`,
+    // 7movies-style sites redirect their /search route to the home page with these params.
+    `https://${fs.domain}/?q=${q}&search=1`,
+  ];
+  return Array.from(new Set(urls));
+}
+
+// Keep embeds (other hosts) and the frontside's own player routes, but drop links back to other
+// detail pages: those are navigation, and following them loses the player we are looking for.
+export function playerUrlsForHost(urls: unknown, host: string): string[] {
+  const base = host.toLowerCase();
+  return playerUrls(urls).filter((u) => {
+    const m = u.match(/^https?:\/\/([^/?#]+)([^?#]*)/i);
+    if (!m) return false;
+    const other = m[1].toLowerCase();
+    const sameSite = other === base || other.endsWith('.' + base) || base.endsWith('.' + other);
+    if (!sameSite) return true;
+    // Same-site: keep player routes ("/watch/…", "/movie/x/watch", "/embed/…"), drop detail pages.
+    return /\/(watch|player|embed|e|v)(\/|$)/i.test(m[2]);
+  });
+}
+
 // The app turns a frontsideo title into an id the API can be asked for again (/result/<id>).
 export function slugId(title: string, fallback: string): string {
   const slug = title

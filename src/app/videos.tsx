@@ -14,6 +14,7 @@ import {
   downloadStates,
   formatDuration,
   formatSize,
+  isDirectMediaUrl,
   loadSaved,
   loadVideoPrefs,
   loadVideoItem,
@@ -52,14 +53,7 @@ function epLabel(season: number | null, episode: number | null): string {
 }
 
 // Archive and Commons links point straight at a media file, which the native player can open.
-// Frontside links are player/embed pages ("/movie/x", "youtube.com/embed/…") with no media
-// extension: those have to run in a browser.
-function isStreamableMedia(uri: string): boolean {
-  const path = uri.split(/[?#]/)[0];
-  if (/\.(mp4|m4v|webm|mov|m3u8|mp3|m4a|aac|ogg|ogv)$/i.test(path)) return true;
-  // A downloaded file from the library is always local and playable.
-  return /^file:/i.test(uri);
-}
+// Frontside links are player/embed pages with no media extension: those run in a browser.
 
 export default function VideosScreen() {
   const params = useLocalSearchParams<{ theme?: string }>();
@@ -137,7 +131,7 @@ export default function VideosScreen() {
     const next = playlist.tracks[index];
     setPlaylist({ tracks: playlist.tracks, index });
     // The next row may be an embed page rather than a media file; hand it to the in-app browser.
-    if (!isStreamableMedia(next.uri)) {
+    if (!isDirectMediaUrl(next.uri)) {
       setWantPlay(false);
       setWebPage(next.uri);
       return;
@@ -254,7 +248,7 @@ export default function VideosScreen() {
     setPlaylist({ tracks, index });
     // The frontsides hand back embed and provider *pages*, not media files. expo-video would fail on
     // those, so they go to the in-app browser, which can actually play them.
-    if (!isStreamableMedia(track.uri)) {
+    if (!isDirectMediaUrl(track.uri)) {
       setWantPlay(false);
       player.pause();
       setWebPage(track.uri);
@@ -303,7 +297,13 @@ export default function VideosScreen() {
 
   function confirmDownload(eps: Episode[], label: string) {
     if (!item) return;
-    const todo = eps.filter((e) => !savedByKey.has(e.key));
+    // Only real media files can be downloaded; the rest are player pages.
+    const downloadable = eps.filter((e) => isDirectMediaUrl(e.url));
+    if (downloadable.length === 0) {
+      Alert.alert('Nothing to download', 'These results are player pages, not video files. Tap a row to play it instead.');
+      return;
+    }
+    const todo = downloadable.filter((e) => !savedByKey.has(e.key));
     if (todo.length === 0) return;
     const bytes = todo.reduce((n, e) => n + (e.size ?? 0), 0);
     if (todo.length === 1) {
@@ -355,6 +355,11 @@ export default function VideosScreen() {
   }
 
   function downloadControl(ep: Episode) {
+    // Player/embed pages are HTML documents, not files: there is nothing to download, and tapping
+    // Download on one used to crash the app. Offer Play instead.
+    if (!isDirectMediaUrl(ep.url)) {
+      return smallButton('▶ Play', () => playEpisode(ep), !(nowPlaying?.key === ep.key));
+    }
     if (savedByKey.has(ep.key)) return <Text style={{ color: theme.muted, fontSize: 13, fontWeight: '700' }}>Saved</Text>;
     const st = dl[ep.key];
     if (st && st.error) return smallButton('Retry', () => queueDownloads([ep], item ? item.title : ''));
@@ -414,7 +419,8 @@ export default function VideosScreen() {
   }, [item]);
 
   function itemHeader(it: VideoItem) {
-    const allBytes = it.episodes.reduce((n, e) => n + (e.size ?? 0), 0);
+    const direct = it.episodes.filter((e) => isDirectMediaUrl(e.url));
+    const allBytes = direct.reduce((n, e) => n + (e.size ?? 0), 0);
     const single = it.episodes.length === 1 ? it.episodes[0] : null;
     return (
       <View style={{ paddingHorizontal: 18, paddingTop: 14 }}>
@@ -435,12 +441,12 @@ export default function VideosScreen() {
           {single ? (
             <>
               {smallButton('Play', () => playEpisode(single), true)}
-              {downloadControl(single)}
+              {isDirectMediaUrl(single.url) ? downloadControl(single) : null}
               {!!single.size && <Text style={{ color: theme.muted, alignSelf: 'center' }}>{formatSize(single.size)}</Text>}
             </>
-          ) : (
-            smallButton('Download all' + (allBytes ? ' (' + formatSize(allBytes) + ')' : ''), () => confirmDownload(it.episodes, 'Download all'))
-          )}
+          ) : direct.length > 0 ? (
+            smallButton('Download all' + (allBytes ? ' (' + formatSize(allBytes) + ')' : ''), () => confirmDownload(direct, 'Download all'))
+          ) : null}
         </View>
       </View>
     );
@@ -453,7 +459,9 @@ export default function VideosScreen() {
       return (
         <View style={[styles.seasonRow, { borderColor: theme.muted + '33' }]}>
           <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16, flex: 1 }}>{label}</Text>
-          {smallButton('Download season' + (bytes ? ' (' + formatSize(bytes) + ')' : ''), () => confirmDownload(row.eps, 'Download ' + label))}
+          {row.eps.some((e) => isDirectMediaUrl(e.url))
+            ? smallButton('Download season' + (bytes ? ' (' + formatSize(bytes) + ')' : ''), () => confirmDownload(row.eps, 'Download ' + label))
+            : null}
         </View>
       );
     }

@@ -13,7 +13,6 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { Episode, VideoItem, VideoResult } from '../archiveVideo';
 import {
   CLICK_PLAY_JS,
-  FRONTSIDES,
   READ_CARDS_JS,
   READ_DETAIL_JS,
   READ_PAGE_STATE_JS,
@@ -28,10 +27,11 @@ import {
   type FrontsideCard,
   type FrontsideDetail,
 } from './fmhyScrapeScripts';
+import { getFrontsides } from './fmhySources';
 
 // How many frontsides to try on the device. Each one costs a page load plus render wait, so this is
 // deliberately short: the remote extractor (when configured) walks the whole list instead.
-const DEVICE_FRONTSIDES = 2;
+const DEVICE_FRONTSIDES = 3;
 // Upper bound on detail pages opened per search, so a slow site cannot hold the UI hostage.
 const MAX_DETAIL_PAGES = 3;
 
@@ -340,6 +340,9 @@ export async function searchFmhyOnDevice(
     return { results: [], total: 0, info: 'The on-device browser is not available on this screen.' };
   }
 
+  // fmhy's curated list first, bundled fallback second. Cached for a day by fmhySources.
+  const frontsides = await getFrontsides();
+
   return bridge.run(async () => {
     const results: VideoResult[] = [];
     const tried: string[] = [];
@@ -347,7 +350,7 @@ export async function searchFmhyOnDevice(
     // Whole-search budget: three candidate URLs per site would otherwise be able to run for minutes.
     const deadline = Date.now() + 45000;
 
-    for (const fs of FRONTSIDES.slice(0, DEVICE_FRONTSIDES)) {
+    for (const fs of frontsides.slice(0, DEVICE_FRONTSIDES)) {
       if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
       if (Date.now() > deadline) break;
       // Try the search URL variants until one returns cards that actually match the query. A site

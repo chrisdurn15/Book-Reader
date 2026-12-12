@@ -5,8 +5,8 @@
 
 export type Frontside = { name: string; domain: string; searchPath: string };
 
-// Mirrors FRONTSIDES in fmhy-extractor/config.py. Order is preference order; the device path only
-// tries the first few so a failing site cannot stall the search for long.
+// Bundled fallback list. The app normally refreshes this from fmhy.net at search time
+// (see fmhySources.ts); this copy is used when fmhy cannot be reached.
 export const FRONTSIDES: Frontside[] = [
   { name: '7movies', domain: '7movies.mn', searchPath: '/search/?q=' },
   { name: 'arrowtv', domain: 'arrowtv.net', searchPath: '/search/?q=' },

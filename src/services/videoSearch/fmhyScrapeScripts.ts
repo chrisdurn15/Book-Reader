@@ -1,0 +1,180 @@
+// The DOM-level half of the frontsideo extractor, ported from fmhy-extractor/engine.py and
+// fmhy-extractor/config.py. It is deliberately free of React and of any transport: the same strings
+// run inside Playwright on a server and inside the hidden React Native WebView on the device, so the
+// on-device and remote paths cannot drift apart.
+
+export type Frontside = { name: string; domain: string; searchPath: string };
+
+// Mirrors FRONTSIDES in fmhy-extractor/config.py. Order is preference order; the device path only
+// tries the first few so a failing site cannot stall the search for long.
+export const FRONTSIDES: Frontside[] = [
+  { name: '7movies', domain: '7movies.mn', searchPath: '/search/?q=' },
+  { name: 'arrowtv', domain: 'arrowtv.net', searchPath: '/search/?q=' },
+  { name: 'toflix', domain: 'toflix.co', searchPath: '/search/?q=' },
+  { name: 'cinezo', domain: 'cinezo.st', searchPath: '/search/?q=' },
+  { name: 'catflix', domain: 'catflix.mov', searchPath: '/search?q=' },
+  { name: 'coreflix', domain: 'coreflix.tv', searchPath: '/search?q=' },
+  { name: 'movienerds', domain: 'movienerds.site', searchPath: '/search?q=' },
+  { name: 'azmovies', domain: 'azmovies.to', searchPath: '/search?q=' },
+  { name: 'reeflix', domain: 'reeflix.st', searchPath: '/search?q=' },
+  { name: 'flixer', domain: 'flixer.gd', searchPath: '/search?q=' },
+  { name: '111flix', domain: '111flix.net', searchPath: '/search/?q=' },
+  { name: 'popcorn', domain: 'popcornmovies.st', searchPath: '/search?q=' },
+  { name: 'vuflix', domain: 'vuflix.co', searchPath: '/search?q=' },
+  { name: 'movienig', domain: 'movienig.ht', searchPath: '/search?q=' },
+];
+
+export type FrontsideCard = { id: string; title: string; year: string };
+export type FrontsideDetail = { urls: string[]; title: string; year: string; thumb: string; source: string };
+
+export function searchUrl(fs: Frontside, query: string): string {
+  return `https://${fs.domain}${fs.searchPath}${encodeURIComponent(query)}`;
+}
+
+// Card ids are path segments ("/movie/insomnia-2002" or "tv/5920"), sometimes already absolute.
+export function detailUrl(fs: Frontside, id: string): string {
+  if (/^https?:\/\//i.test(id)) return id;
+  if (id.startsWith('/')) return `https://${fs.domain}${id}`;
+  return `https://${fs.domain}/${id}`;
+}
+
+// Mirrors _player_urls in engine.py: keep real playable links, drop nav/sidebar and CF trace.
+export function playerUrls(urls: unknown): string[] {
+  if (!Array.isArray(urls)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of urls) {
+    if (typeof raw !== 'string') continue;
+    const u = raw.trim();
+    if (!u || seen.has(u)) continue;
+    seen.add(u);
+    if (u.includes('cdn-cgi/trace')) continue;
+    if (!/^https?:\/\//i.test(u)) continue;
+    if (/\/person\/|\/tv-shows\/|\/movie-genre\/|\/genre\//i.test(u)) continue;
+    // A link with no path at all is the frontside's own root: navigation, not a player.
+    const path = u.replace(/^https?:\/\/[^/]+/i, '');
+    if (!path || path === '/') continue;
+    out.push(u);
+  }
+  return out;
+}
+
+// Mirrors of the two regexes in engine.py, used to label how a URL should be played.
+const YOUTUBE_RE = /^https?:\/\/(?:(?:www\.)?youtube\.com\/embed\/|youtu\.be\/)/i;
+const VIMEO_RE = /^https?:\/\/player\.vimeo\.com\/video\//i;
+const DIRECT_RE =
+  /^https?:\/\/(?:www\.)?(vidcloud(?:\.xyz|\.net)?|streamsb\.net|embedsito\.com|doodstream\.com|dood\.to|filemoon\.sx|fembed\.video|fembed\.io|votef\.[a-z]+|2embeds|videopk|filelions)\.[a-z0-9.-]+/i;
+
+export function classifyProvider(urls: string[]): 'embed' | 'direct' | null {
+  for (const u of urls) {
+    if (YOUTUBE_RE.test(u) || VIMEO_RE.test(u)) return 'embed';
+    if (DIRECT_RE.test(u)) return 'direct';
+  }
+  return null;
+}
+
+// The app turns a frontsideo title into an id the API can be asked for again (/result/<id>).
+export function slugId(title: string, fallback: string): string {
+  const slug = title
+    .replace(/[^a-z0-9]+/gi, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .toLowerCase();
+  return slug || fallback;
+}
+
+// NOTE: the scripts below are plain ECMAScript evaluated inside the frontside page. Keep them free
+// of TypeScript and of app helpers.
+
+// Port of _SEARCH_JS: read the rendered result cards.
+export const READ_CARDS_JS = `() => {
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+  const cards = [];
+  const seen = new Set();
+  const add = (id, title, year) => {
+    if (!id) return;
+    id = String(id).split('?')[0].split('#')[0].trim().replace(/\\/$/, '');
+    if (!id) return;
+    if (!title) title = id;
+    if (seen.has(id)) return;
+    seen.add(id);
+    cards.push({ id, title: String(title).trim().replace(/\\s+/g, ' ').slice(0, 80), year: year || '' });
+  };
+  // 1) The cards the frontsides mark up explicitly (same selector as engine.py).
+  $$('[data-media-card="true"]').forEach((c) => {
+    let href = '';
+    try { href = c.getAttribute('data-navigation-href') || ''; } catch (e) {}
+    if (!href) { const a = c.querySelector('a[href]'); if (a) href = a.getAttribute('href') || ''; }
+    let title = '';
+    try { const img = c.querySelector('img'); if (img && img.getAttribute('alt')) title = img.getAttribute('alt'); } catch (e) {}
+    if (!title) { try { title = c.textContent || ''; } catch (e) {} }
+    if (!title || !href) return;
+    if (title.replace(/\\d+/g, '') === title && /^(Home|Menu|Movies|TV|Shows|Login|Search|Results|Discover)/i.test(title)) return;
+    add(href, title, '');
+  });
+  // 2) Fallback for sites that changed their markup: any poster/title link into a detail route.
+  if (cards.length === 0) {
+    $$('a[href]').forEach((a) => {
+      const href = a.getAttribute('href') || '';
+      if (!/(\\/movie\\/|\\/watch\\/|\\/tv\\/|\\/series\\/)/i.test(href)) return;
+      let title = '';
+      const img = a.querySelector('img');
+      if (img && img.getAttribute('alt')) title = img.getAttribute('alt');
+      if (!title) title = a.textContent || '';
+      title = String(title).trim().replace(/\\s+/g, ' ');
+      if (!title || title.length < 2) return;
+      add(href, title, '');
+    });
+  }
+  return cards.slice(0, 24);
+}`;
+
+// Some frontsides only show a "Play" control on the detail page and then swap in the player.
+export const CLICK_PLAY_JS = `() => {
+  const nodes = Array.from(document.querySelectorAll('a[href], button'));
+  for (const el of nodes) {
+    const label = ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+    const href = el.getAttribute('href') || '';
+    if (!/play|watch|stream|play now/i.test(label) && !/\\/(watch|play)\\//i.test(href)) continue;
+    try { el.click(); return true; } catch (e) {}
+  }
+  return false;
+}`;
+
+// Port of _EXTRACTOR_JS: collect the iframe/embed/direct URLs plus title, year and poster.
+export const READ_DETAIL_JS = `() => {
+  const urls = [];
+  const seen = new Set();
+  const add = (u) => {
+    if (!u) return;
+    u = String(u).trim();
+    if (!u || seen.has(u)) return;
+    seen.add(u);
+    try { u = new URL(u, window.location.href).href; } catch (e) {}
+    urls.push(u);
+  };
+  Array.from(document.querySelectorAll('iframe')).forEach((el) => {
+    add(el.getAttribute('src') || el.src);
+  });
+  Array.from(document.querySelectorAll('a[href], button, [data-provider-url]')).forEach((el) => {
+    const d = el.getAttribute('data-provider-url');
+    if (d) add(d);
+    if (el.tagName === 'A') add(el.getAttribute('href'));
+  });
+  Array.from(document.querySelectorAll('[data-provider-url]')).forEach((el) => add(el.getAttribute('data-provider-url')));
+  let title = '';
+  try { title = (document.querySelector('h1') || {}).textContent || ''; } catch (e) {}
+  let year = '';
+  try { year = (document.querySelector('h2') || {}).textContent || ''; } catch (e) {}
+  let thumb = '';
+  try { const m = document.querySelector('meta[property="og:image"]'); if (m) thumb = m.getAttribute('content') || ''; } catch (e) {}
+  return { urls, title: String(title).trim(), year: String(year).trim(), thumb, source: document.domain };
+}`;
+
+// True while Cloudflare's interstitial is still up. The hidden WebView has to clear it the same way
+// Playwright does: by running the challenge JS, which the page does on its own once it is loaded.
+export const READ_PAGE_STATE_JS = `() => {
+  const text = document.body ? document.body.innerText.slice(0, 3000) : '';
+  const challenge = /just a moment|checking your browser|verify you are human|enable javascript and cookies|attention required/i.test(text);
+  return { ready: document.readyState !== 'loading', challenge, text: text.slice(0, 200) };
+}`;

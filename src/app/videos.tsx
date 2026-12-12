@@ -5,8 +5,8 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
-import { FmhyReadyHint, isFmhyReady, fmhyReport } from '../services/fmhyReady';
-import { spawnFmHy } from '../services/fmhyBoot';
+import { fmhyReport } from '../services/fmhyReady';
+import { FmhyWebViewHost } from '../services/videoSearch/fmhyWebView';
 import { type VideoSource } from '../services/videoSearch/fmhy';
 import {
   cancelDownload,
@@ -196,10 +196,6 @@ export default function VideosScreen() {
   function selectTab(next: Tab) {
     if (next === tab) return;
     setTab(next);
-    // Spawn the extractor the instant we switch to the video side. The native launcher only fires on
-    // cold OnCreate, so a hot-reload navigation wouldn't re-spawn it; spawnFmHy does. Race-safe: if the
-    // native launcher already started it (cold start), /health answers and spawnFmHy reuses it.
-    if (next !== 'saved') void spawnFmHy();
     if (next !== 'saved') void runSearch(next, query);
   }
 
@@ -475,6 +471,8 @@ export default function VideosScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg, paddingTop: insets.top }}>
+      {/* Hidden browser that runs the frontsideo DOM scripts on device (iOS + Android only). */}
+      {Platform.OS !== 'web' ? <FmhyWebViewHost /> : null}
       <View style={styles.header}>
         <Pressable onPress={() => (showingItem ? closeItem() : router.back())} hitSlop={12}>
           <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>‹ {showingItem ? 'Results' : 'Books'}</Text>
@@ -506,11 +504,6 @@ export default function VideosScreen() {
         )
       ) : (
         <>
-          {isFmhyReady() ? null : (
-            <View style={{ paddingHorizontal: 18, paddingVertical: 8 }}>
-              <FmhyReadyHint />
-            </View>
-          )}
           <View style={{ paddingHorizontal: 18 }}>
             <View style={styles.chips}>
               {TABS.map((t) => {

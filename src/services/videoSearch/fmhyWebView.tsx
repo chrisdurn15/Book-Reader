@@ -1,0 +1,406 @@
+// On-device frontsideo search: the same DOM scripts the Python extractor runs under Playwright are
+// executed here inside a hidden react-native-webview. That gives iOS a working extractor without any
+// native code, and gives Android a path that does not depend on a `python3` binary being present.
+//
+// Why a WebView and not fetch(): the frontsides sit behind Cloudflare and render their results with
+// client-side JavaScript. A plain `fetch` gets an interstitial; a real WKWebView/Android WebView runs
+// the challenge like Chrome does and then has the rendered DOM.
+
+import { useEffect, useRef } from 'react';
+import { StyleSheet } from 'react-native';
+import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+
+import type { Episode, VideoItem, VideoResult } from '../archiveVideo';
+import {
+  CLICK_PLAY_JS,
+  FRONTSIDES,
+  READ_CARDS_JS,
+  READ_DETAIL_JS,
+  READ_PAGE_STATE_JS,
+  classifyProvider,
+  detailUrl,
+  playerUrls,
+  searchUrl,
+  slugId,
+  type Frontside,
+  type FrontsideCard,
+  type FrontsideDetail,
+} from './fmhyScrapeScripts';
+
+// How many frontsides to try on the device. Each one costs a page load plus render wait, so this is
+// deliberately short: the remote extractor (when configured) walks the whole list instead.
+const DEVICE_FRONTSIDES = 3;
+// Upper bound on detail pages opened per search, so a slow site cannot hold the UI hostage.
+const MAX_DETAIL_PAGES = 3;
+
+type Pending<T> = {
+  resolve: (value: T) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+type WebViewHandle = { injectJavaScript: (script: string) => void };
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function hostOf(url: string): string {
+  const m = url.match(/^https?:\/\/([^/]+)/i);
+  return m ? m[1] : url;
+}
+
+function messageOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * Drives one hidden WebView. All operations are serialized through `run`, because the single browser
+ * has to navigate between the search page and each detail page.
+ */
+class FmhyBridge {
+  private handle: WebViewHandle | null = null;
+  private attachWaiters: (() => void)[] = [];
+  private readyWaiters: (() => void)[] = [];
+  private loaded = false;
+  private pending = new Map<string, Pending<unknown>>();
+  private loadWaiter: Pending<void> | null = null;
+  private seq = 0;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  attach(handle: WebViewHandle | null): void {
+    this.handle = handle;
+    if (!handle) return;
+    const waiters = this.attachWaiters;
+    this.attachWaiters = [];
+    for (const wake of waiters) wake();
+  }
+
+  detach(handle: WebViewHandle | null): void {
+    if (this.handle === handle) this.handle = null;
+    this.rejectAll(new Error('the on-device browser was unmounted'));
+  }
+
+  /** True once the hidden WebView is mounted and can be driven. */
+  isMounted(): boolean {
+    return this.handle != null;
+  }
+
+  private async waitForHandle(timeoutMs = 8000): Promise<WebViewHandle> {
+    if (this.handle) return this.handle;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('the on-device browser is not mounted')), timeoutMs);
+      this.attachWaiters.push(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    if (!this.handle) throw new Error('the on-device browser is not mounted');
+    return this.handle;
+  }
+
+  /**
+   * Injected scripts are dropped while the WebView is still loading its initial blank page, so
+   * every job waits for the first onLoadEnd as well as for the mount.
+   */
+  private async waitForReady(timeoutMs = 10000): Promise<WebViewHandle> {
+    const handle = await this.waitForHandle();
+    if (!this.loaded) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('the on-device browser did not start')), timeoutMs);
+        this.readyWaiters.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    // The screen may have unmounted while we waited for the first load.
+    if (!this.handle) throw new Error('the on-device browser was unmounted');
+    return handle;
+  }
+
+  /** Serializes jobs: the WebView cannot navigate two places at once. */
+  run<T>(job: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(job, job);
+    this.queue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  async load(url: string, timeoutMs = 25000): Promise<void> {
+    const handle = await this.waitForReady();
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.loadWaiter === waiter) this.loadWaiter = null;
+        reject(new Error('timed out loading ' + hostOf(url)));
+      }, timeoutMs);
+      const waiter: Pending<void> = { resolve, reject, timer };
+      this.loadWaiter = waiter;
+      try {
+        handle.injectJavaScript(`window.location.href = ${JSON.stringify(url)}; true;`);
+      } catch (e) {
+        this.loadWaiter = null;
+        clearTimeout(timer);
+        reject(new Error('could not navigate: ' + messageOf(e)));
+      }
+    });
+  }
+
+  /** Evaluates `() => value` inside the loaded page and resolves with its return value. */
+  async evalInPage<T>(expression: string, timeoutMs = 8000): Promise<T> {
+    const handle = await this.waitForReady();
+    const id = 'f' + ++this.seq;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error('the page did not answer'));
+      }, timeoutMs);
+      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
+      try {
+        handle.injectJavaScript(
+          `(function(){var id=${JSON.stringify(id)};` +
+            `var send=function(o){try{window.ReactNativeWebView.postMessage(JSON.stringify(o));}catch(e){}};` +
+            `try{send({__fmhy:id,ok:true,data:(${expression})()});}` +
+            `catch(e){send({__fmhy:id,ok:false,error:String((e&&e.message)||e)});}})();true;`,
+        );
+      } catch (e) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(new Error('could not run the page script: ' + messageOf(e)));
+      }
+    });
+  }
+
+  onLoadEnd(): void {
+    this.loaded = true;
+    const ready = this.readyWaiters;
+    this.readyWaiters = [];
+    for (const wake of ready) wake();
+    const waiter = this.loadWaiter;
+    if (!waiter) return;
+    this.loadWaiter = null;
+    clearTimeout(waiter.timer);
+    waiter.resolve();
+  }
+
+  onLoadError(error: string): void {
+    const waiter = this.loadWaiter;
+    if (!waiter) return;
+    this.loadWaiter = null;
+    clearTimeout(waiter.timer);
+    waiter.reject(new Error(error));
+  }
+
+  onMessage(raw: string): void {
+    let msg: { __fmhy?: string; ok?: boolean; data?: unknown; error?: string } | null = null;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    const id = msg?.__fmhy;
+    if (!id) return;
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    this.pending.delete(id);
+    clearTimeout(pending.timer);
+    if (msg && msg.ok) pending.resolve(msg.data);
+    else pending.reject(new Error((msg && msg.error) || 'the page script failed'));
+  }
+
+  private rejectAll(error: Error): void {
+    this.loaded = false;
+    const ready = this.readyWaiters;
+    this.readyWaiters = [];
+    for (const wake of ready) wake();
+    for (const [, pending] of this.pending) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    this.pending.clear();
+    if (this.loadWaiter) {
+      clearTimeout(this.loadWaiter.timer);
+      this.loadWaiter.reject(error);
+      this.loadWaiter = null;
+    }
+  }
+}
+
+const bridge = new FmhyBridge();
+
+// Detail payloads keyed by the slug id the UI passes back to `loadFmhyItem`. The search already
+// opened the page, so remembering the URLs avoids a second round trip (and a second Cloudflare pass).
+const details = new Map<string, FrontsideDetail>();
+
+/** Mount this once on any screen that can search the `fmhy` source. It renders nothing visible. */
+export function FmhyWebViewHost() {
+  const ref = useRef<WebViewHandle | null>(null);
+
+  useEffect(() => {
+    bridge.attach(ref.current);
+    const handle = ref.current;
+    return () => bridge.detach(handle);
+  }, []);
+
+  return (
+    <WebView
+      ref={(instance) => {
+        ref.current = (instance as unknown as WebViewHandle) ?? null;
+        bridge.attach(ref.current);
+      }}
+      style={styles.host}
+      javaScriptEnabled
+      domStorageEnabled
+      originWhitelist={['*']}
+      setSupportMultipleWindows={false}
+      onLoadEnd={() => bridge.onLoadEnd()}
+      onError={() => bridge.onLoadError('the frontside could not be loaded')}
+      onHttpError={() => bridge.onLoadError('the frontside returned an error page')}
+      onMessage={(event: WebViewMessageEvent) => bridge.onMessage(event.nativeEvent.data)}
+    />
+  );
+}
+
+/** True when this build can search frontsides without the remote extractor. */
+export function fmhyOnDeviceAvailable(): boolean {
+  return bridge.isMounted();
+}
+
+async function waitForRender(timeoutMs = 15000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const state = await bridge.evalInPage<{ ready: boolean; challenge: boolean }>(READ_PAGE_STATE_JS, 4000);
+      if (state && state.ready && !state.challenge) return;
+    } catch {
+      // Page still navigating; try again.
+    }
+    await sleep(600);
+  }
+}
+
+async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDetail | null> {
+  await bridge.load(detailUrl(fs, card.id));
+  await waitForRender();
+  // Frontsides that lazily mount the player behind a Play control need one click.
+  try {
+    await bridge.evalInPage<boolean>(CLICK_PLAY_JS, 3000);
+  } catch {
+    // No play control: the player may already be in the DOM.
+  }
+  const deadline = Date.now() + 9000;
+  while (Date.now() < deadline) {
+    const detail = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000);
+    const urls = playerUrls(detail?.urls);
+    if (urls.length > 0) {
+      return {
+        urls,
+        title: detail.title || card.title,
+        year: detail.year || card.year || '',
+        thumb: detail.thumb || '',
+        source: detail.source || fs.domain,
+      };
+    }
+    await sleep(700);
+  }
+  return null;
+}
+
+export async function searchFmhyOnDevice(
+  query: string,
+  limit = 5,
+  signal?: AbortSignal,
+): Promise<{ results: VideoResult[]; total: number; info: string }> {
+  const q = query.trim();
+  if (!q) return { results: [], total: 0, info: '' };
+  if (!bridge.isMounted()) {
+    return { results: [], total: 0, info: 'The on-device browser is not available on this screen.' };
+  }
+
+  return bridge.run(async () => {
+    const results: VideoResult[] = [];
+    const tried: string[] = [];
+    let opened = 0;
+
+    for (const fs of FRONTSIDES.slice(0, DEVICE_FRONTSIDES)) {
+      if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
+      try {
+        await bridge.load(searchUrl(fs, q));
+        await waitForRender();
+        const cards = await bridge.evalInPage<FrontsideCard[]>(READ_CARDS_JS, 6000);
+        const usable = Array.isArray(cards) ? cards : [];
+        tried.push(fs.name + ': ' + usable.length + ' card(s)');
+        for (const card of usable) {
+          if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
+          opened++;
+          try {
+            const detail = await openCard(fs, card);
+            if (!detail) continue;
+            const id = slugId(detail.title || card.title, q);
+            details.set(id, detail);
+            results.push({
+              id,
+              title: detail.title || card.title,
+              year: detail.year || card.year || '',
+              runtime: '',
+              publicDomain: false,
+              thumb: detail.thumb || '',
+            });
+          } catch (e) {
+            tried.push(fs.name + ' detail: ' + messageOf(e));
+          }
+        }
+      } catch (e) {
+        tried.push(fs.name + ': ' + messageOf(e));
+      }
+    }
+
+    if (results.length === 0 && tried.length === 0) tried.push('no frontside could be loaded');
+    return {
+      results,
+      total: results.length,
+      info: results.length > 0 ? 'Searched "' + q + '" on ' + tried.join(', ') : 'Nothing found (' + tried.join(', ') + ').',
+    };
+  });
+}
+
+export async function loadFmhyItemOnDevice(id: string): Promise<VideoItem> {
+  let detail = details.get(id);
+  if (!detail) {
+    // The id is a slug of the title, so searching for it again finds the same page. The fresh card
+    // can slug to a slightly different id, so fall back to whatever id that search produced.
+    const fresh = await searchFmhyOnDevice(id, 1);
+    const freshId = fresh.results[0]?.id;
+    detail = details.get(id) ?? (freshId ? details.get(freshId) : undefined);
+  }
+  if (!detail || detail.urls.length === 0) throw new Error('frontsideo returned no playable URLs for this result.');
+
+  const episodes: Episode[] = detail.urls.map((url, i) => ({
+    key: 'fmhy:' + id + ':' + i,
+    itemId: id,
+    file: detail.title || id,
+    title: url,
+    season: null,
+    episode: null,
+    url,
+    size: null,
+    seconds: null,
+  }));
+
+  return {
+    id,
+    title: detail.title || id,
+    year: detail.year,
+    description: 'From frontsideo "' + detail.source + '" (' + (classifyProvider(detail.urls) ?? 'link') + ').',
+    publicDomain: false,
+    episodes,
+  };
+}
+
+const styles = StyleSheet.create({
+  // Zero-sized but still mounted: WKWebView/Android WebView refuse to run scripts while hidden with
+  // display:none, so this stays laid out at 0x0 with no opacity.
+  host: { position: 'absolute', width: 0, height: 0, opacity: 0 },
+});

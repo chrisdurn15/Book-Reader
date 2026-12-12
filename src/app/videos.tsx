@@ -4,7 +4,7 @@ import { useEventListener } from 'expo';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { WebView } from 'react-native-webview';
+import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
 import { FmhyWebViewHost } from '../services/videoSearch/fmhyWebView';
 import { type VideoSource } from '../services/videoSearch/fmhy';
@@ -57,6 +57,23 @@ function sameSite(a: string, b: string): boolean {
   return a === b || a.endsWith('.' + b) || b.endsWith('.' + a);
 }
 
+type PlayerProbe = { video: boolean; playing: boolean; ready: number; frames: number; text: string };
+
+// Runs inside the in-app player page to answer "is this source actually working?".
+// A same-origin player exposes its <video>, which is the real signal. Embed providers put the video
+// in a cross-origin iframe we cannot inspect, so `frames` is all we get for those.
+const PLAYER_PROBE_JS = `() => {
+  const vids = Array.from(document.querySelectorAll('video'));
+  const playing = vids.some((v) => !v.paused && v.currentTime > 0.25);
+  const ready = vids.reduce((n, v) => Math.max(n, v.readyState | 0), 0);
+  const text = (document.body ? document.body.innerText : '').slice(0, 600).toLowerCase();
+  return { video: vids.length > 0, playing, ready, frames: document.querySelectorAll('iframe').length, text };
+}`;
+
+// How long a source gets before it is treated as stuck. Embeds we cannot inspect get longer.
+const SOURCE_LOAD_TIMEOUT_MS = 15000;
+const EMBED_GRACE_MS = 25000;
+
 function epLabel(season: number | null, episode: number | null): string {
   if (season != null && episode != null) return 'S' + season + ' E' + episode;
   if (episode != null) return 'E' + episode;
@@ -99,6 +116,11 @@ export default function VideosScreen() {
   // Embeds and provider pages are ordinary web pages, not media files, so they are opened in an
   // in-app WebView instead of the native player.
   const [webPage, setWebPage] = useState<string | null>(null);
+  // Whether the current web source ever started playing; drives the fallback to the next source.
+  const [webState, setWebState] = useState<'loading' | 'playing' | 'stalled'>('loading');
+  const playerWebRef = useRef<WebView<{}>>(null);
+  const probeSeq = useRef(0);
+  const probeWaiters = useRef(new Map<string, (state: PlayerProbe | null) => void>());
 
   useEventListener(player, 'statusChange', ({ status }) => {
     if (status === 'readyToPlay' && wantPlay) {
@@ -133,6 +155,99 @@ export default function VideosScreen() {
     void saveVideoPrefs({ autoplay: on });
   }
 
+  // ---------- source watchdog ----------
+  // These sites rotate servers on their own, but a chosen server can sit on a spinner forever. Ask
+  // the page whether a <video> is actually running, and fall through to the next source otherwise.
+
+  function probePlayer(): Promise<PlayerProbe | null> {
+    const ref = playerWebRef.current;
+    if (!ref) return Promise.resolve(null);
+    const id = 'p' + ++probeSeq.current;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        probeWaiters.current.delete(id);
+        resolve(null);
+      }, 2500);
+      probeWaiters.current.set(id, (state) => {
+        clearTimeout(timer);
+        resolve(state);
+      });
+      ref.injectJavaScript(
+        `(function(){var id=${JSON.stringify(id)};` +
+          `var send=function(o){try{window.ReactNativeWebView.postMessage(JSON.stringify(o));}catch(e){}};` +
+          `try{send({__probe:id,data:(${PLAYER_PROBE_JS})()});}catch(e){send({__probe:id,data:null});}})();true;`,
+      );
+    });
+  }
+
+  function onPlayerMessage(event: WebViewMessageEvent) {
+    let msg: { __probe?: string; data?: PlayerProbe | null } | null = null;
+    try {
+      msg = JSON.parse(event.nativeEvent.data);
+    } catch {
+      return;
+    }
+    const id = msg?.__probe;
+    if (!id) return;
+    const settle = probeWaiters.current.get(id);
+    if (!settle) return;
+    probeWaiters.current.delete(id);
+    settle(msg?.data ?? null);
+  }
+
+  function playNextSource(): boolean {
+    if (!playlist || playlist.index + 1 >= playlist.tracks.length) return false;
+    void play(playlist.tracks, playlist.index + 1);
+    return true;
+  }
+
+  useEffect(() => {
+    if (!webPage) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const startedAt = Date.now();
+    let sawFrame = false;
+    let settled = false;
+    setWebState('loading');
+
+    const check = async () => {
+      if (cancelled || settled) return;
+      const state = await probePlayer();
+      if (cancelled || settled) return;
+      if (state) {
+        // A running <video> is proof the source works; data buffered (readyState >= 2) is enough
+        // even when autoplay was blocked.
+        if (state.playing || (state.video && state.ready >= 2)) {
+          settled = true;
+          setWebState('playing');
+          return;
+        }
+        if (state.frames > 0) sawFrame = true;
+        if (/not available|no sources|unavailable|try another|failed to load|404/.test(state.text)) {
+          settled = true;
+          if (!playNextSource()) setWebState('stalled');
+          return;
+        }
+      }
+      const budget = sawFrame ? EMBED_GRACE_MS : SOURCE_LOAD_TIMEOUT_MS;
+      if (Date.now() - startedAt > budget) {
+        settled = true;
+        // Try the next extracted source (a different provider page) before giving up.
+        if (!playNextSource()) setWebState('stalled');
+        return;
+      }
+      timer = setTimeout(() => void check(), 900);
+    };
+
+    timer = setTimeout(() => void check(), 1200);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+    // Re-arm for every new source; playNextSource changes `playlist`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [webPage, playlist]);
+
   // When an episode ends, start the next one. This runs as a native listener, so it also works in
   // fullscreen on Android, where the rest of the JavaScript is paused; replace() is used there because
   // it starts loading without waiting on a promise.
@@ -144,6 +259,7 @@ export default function VideosScreen() {
     // The next row may be an embed page rather than a media file; hand it to the in-app browser.
     if (!isDirectMediaUrl(next.uri)) {
       setWantPlay(false);
+      setWebState('loading');
       setWebPage(next.uri);
       return;
     }
@@ -262,6 +378,7 @@ export default function VideosScreen() {
     if (!isDirectMediaUrl(track.uri)) {
       setWantPlay(false);
       player.pause();
+      setWebState('loading');
       setWebPage(track.uri);
       return;
     }
@@ -304,6 +421,7 @@ export default function VideosScreen() {
     player.pause();
     setPlaylist(null);
     setWebPage(null);
+    setWebState('loading');
   }
 
   function confirmDownload(eps: Episode[], label: string) {
@@ -658,11 +776,22 @@ export default function VideosScreen() {
             <Text numberOfLines={1} style={{ flex: 1, color: theme.text, fontWeight: '600' }}>
               {nowPlaying ? nowPlaying.title : 'Video'}
             </Text>
+            {webState === 'loading' ? (
+              <Text style={{ color: theme.muted, fontSize: 12 }}>Loading…</Text>
+            ) : webState === 'stalled' ? (
+              <Text style={{ color: theme.muted, fontSize: 12 }}>No source started</Text>
+            ) : null}
+            {hasNext ? (
+              <Pressable onPress={() => playNextSource()} hitSlop={10}>
+                <Text style={{ color: theme.text, fontWeight: '600', fontSize: 13 }}>Next source</Text>
+              </Pressable>
+            ) : null}
             <Pressable onPress={stopPlaying} hitSlop={10}>
               <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16 }}>Close</Text>
             </Pressable>
           </View>
           <WebView
+            ref={playerWebRef}
             source={{ uri: webPage }}
             style={styles.webFrame}
             originWhitelist={['*']}
@@ -672,6 +801,7 @@ export default function VideosScreen() {
             allowsFullscreenVideo
             mediaPlaybackRequiresUserAction={false}
             setSupportMultipleWindows={false}
+            onMessage={onPlayerMessage}
             // Ad pop-ups on these players redirect to other sites, and the https ones iOS resolves as
             // universal links are what launch the Amazon app. App schemes are refused in every frame;
             // top-frame navigation must stay on the site's own host. Player iframes are untouched.

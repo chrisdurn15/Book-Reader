@@ -1,6 +1,7 @@
 // Movies and TV from the Internet Archive: search, episode lists, streaming URLs and downloads.
 import * as FileSystem from 'expo-file-system/legacy';
 import { getRandomUserAgent } from '../constants/network';
+import { loadFmhyItem, searchFmhy, type VideoSource } from './videoSearch/fmhy';
 
 export type VideoKind = 'movies' | 'tv';
 export type SearchMode = 'title' | 'text';
@@ -94,13 +95,25 @@ function cleanQuery(q: string): string {
 }
 
 // `info` says what was asked and what came back, so an empty result can be explained on screen.
+// `source` selects the backend: 'archive' hits the Internet Archive's movie collections; 'commons'
+// hits Wikimedia Commons, whose files are a flat, actively-updated list rather than a curated genre.
 export async function searchVideos(
   query: string,
   kind: VideoKind,
   page = 1,
   // Which query later pages continue: the title search, or the all-text search it fell back to.
-  mode: SearchMode = 'title'
+  mode: SearchMode = 'title',
+  source: VideoSource = 'archive'
 ): Promise<{ results: VideoResult[]; total: number; info: string; mode: SearchMode }> {
+  if (source === 'fmhy') {
+    const r = await searchFmhy(query, PAGE_SIZE);
+    return {
+      total: r.total,
+      results: r.results,
+      info: r.info || 'Searched "' + query.trim() + '" on frontsideo.',
+      mode: 'title',
+    };
+  }
   const asked: string[] = [];
   const terms = cleanQuery(query);
   const cols = (kind === 'tv' ? TV_COLLECTIONS : MOVIE_COLLECTIONS).join(' OR ');
@@ -200,7 +213,12 @@ export function streamUrl(itemId: string, file: string): string {
   return 'https://archive.org/download/' + encodeURIComponent(itemId) + '/' + file.split('/').map(encodeURIComponent).join('/');
 }
 
-export async function loadVideoItem(id: string): Promise<VideoItem> {
+export async function loadVideoItem(id: string, source: VideoSource = 'archive'): Promise<VideoItem> {
+  if (source === 'fmhy') {
+    const m = await loadFmhyItem(id);
+    if (m.item.episodes.length === 0) throw new Error('This video has no playable URLs on frontsideo.');
+    return m.item;
+  }
   const meta = await getJson('https://archive.org/metadata/' + encodeURIComponent(id));
   const md = (meta && meta.metadata) || {};
   if (String(md['access-restricted-item']) === 'true') throw new Error('This video can only be borrowed on archive.org.');

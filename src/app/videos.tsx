@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Image, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { useEventListener } from 'expo';
+import { requireOptionalNativeModule, useEventListener } from 'expo';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
+import { FmhyReadyHint, isFmhyReady, fmhyReport } from '../services/fmhyReady';
+import { spawnFmHy } from '../services/fmhyBoot';
+import { type VideoSource } from '../services/videoSearch/fmhy';
 import {
   cancelDownload,
   deleteSaved,
@@ -35,6 +38,11 @@ const TABS: { key: Tab; label: string }[] = [
   { key: 'tv', label: 'TV shows' },
   { key: 'saved', label: 'Saved' },
 ];
+const SOURCES: { key: VideoSource; label: string }[] = [
+  { key: 'archive', label: 'Internet Archive' },
+  { key: 'commons', label: 'Commons' },
+  { key: 'fmhy', label: 'Frontsideo' },
+];
 type Row = { type: 'season'; season: number | null; eps: Episode[] } | { type: 'ep'; ep: Episode };
 
 function epLabel(season: number | null, episode: number | null): string {
@@ -53,7 +61,8 @@ export default function VideosScreen() {
   const [results, setResults] = useState<VideoResult[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [mode, setMode] = useState<SearchMode>('title');
+  const [mode, setMode] = useState<SearchMode>("title");
+  const [source, setSource] = useState<VideoSource>('archive');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const searchId = useRef(0);
@@ -113,6 +122,15 @@ export default function VideosScreen() {
   const [dl, setDl] = useState<Record<string, DownloadState>>(downloadStates());
   const [saved, setSaved] = useState<SavedVideo[]>([]);
 
+  // Listen for the extractor boot signal. The native BootLauncher emits FMHY_READY with `{ ok, error }`
+  // once /health answers, so the hint clears on the ready payload. requireOptionalNativeModule keeps
+  // the web build happy where there is no native module; the listener registration is unconditional so
+  // the hook order stays stable, and a no-op handles the web build where the module is undefined.
+  const BootLauncher = requireOptionalNativeModule('fmhy-extractor-launcher');
+  const report = (payload: any) => fmhyReport('ready' in payload && (payload as { ok?: boolean }).ok ? 'ready' : 'error', (payload as { error?: string }).error || '');
+  useEventListener(BootLauncher, 'FMHY_READY', BootLauncher ? report : () => {});
+  
+
   useEffect(() => {
     let alive = true;
     const refresh = () => {
@@ -134,12 +152,18 @@ export default function VideosScreen() {
     setLoading(true);
     setError('');
     if (nextPage === 1) setResults([]);
-    return fetchResults(++searchId.current, kind, q, nextPage);
+    return fetchResults(++searchId.current, kind, q, nextPage, source);
   }
 
-  async function fetchResults(id: number, kind: VideoKind, q: string, nextPage: number) {
+  async function fetchResults(id: number, kind: VideoKind, q: string, nextPage: number, source: VideoSource) {
     try {
-      const r = await searchVideos(q, kind, nextPage, mode);
+      const ORDER: VideoSource[] = ['archive', 'commons', 'fmhy'];
+      let r = await searchVideos(q, kind, nextPage, mode, source);
+      for (const s of ORDER) {
+        if (s === source) continue;
+        if (r.results.length > 0) break;
+        r = await searchVideos(q, kind, nextPage, mode, s);
+      }
       if (id !== searchId.current) return;
       setResults((prev) => (nextPage === 1 ? r.results : prev.concat(r.results.filter((x) => !prev.some((p) => p.id === x.id)))));
       setTotal(r.total);
@@ -149,7 +173,7 @@ export default function VideosScreen() {
     } catch (e) {
       if (id !== searchId.current) return;
       console.log('[videos] search failed', e);
-      setError(e instanceof Error && e.name !== 'AbortError' ? e.message : 'Could not reach the Internet Archive.');
+      setError(e instanceof Error && e.name !== 'AbortError' ? e.message : 'Could not reach the server.');
     } finally {
       if (id === searchId.current) setLoading(false);
     }
@@ -157,15 +181,24 @@ export default function VideosScreen() {
 
   // Show the most watched films until the person searches.
   useEffect(() => {
-    void fetchResults(++searchId.current, 'movies', '', 1);
-    // Runs once, on opening the screen.
+    void fetchResults(++searchId.current, 'movies', '', 1, 'archive');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function selectTab(next: Tab) {
     if (next === tab) return;
     setTab(next);
+    // Spawn the extractor the instant we switch to the video side. The native launcher only fires on
+    // cold OnCreate, so a hot-reload navigation wouldn't re-spawn it; spawnFmHy does. Race-safe: if the
+    // native launcher already started it (cold start), /health answers and spawnFmHy reuses it.
+    if (next !== 'saved') void spawnFmHy();
     if (next !== 'saved') void runSearch(next, query);
+  }
+
+
+    function selectSource(next: VideoSource) {
+      setSource(next);
+      if (tab !== 'saved') void runSearch(tab, query);
   }
 
   async function openItem(id: string) {
@@ -174,7 +207,7 @@ export default function VideosScreen() {
     setDescOpen(false);
     setItemLoading(true);
     try {
-      const it = await loadVideoItem(id);
+      const it = await loadVideoItem(id, source);
       if (it.episodes.length === 0) throw new Error('This item has no video that can play on a phone.');
       setItem(it);
     } catch (e) {
@@ -183,6 +216,7 @@ export default function VideosScreen() {
       setItemLoading(false);
     }
   }
+
 
   function closeItem() {
     setItem(null);
@@ -462,6 +496,11 @@ export default function VideosScreen() {
         )
       ) : (
         <>
+          {isFmhyReady() ? null : (
+            <View style={{ paddingHorizontal: 18, paddingVertical: 8 }}>
+              <FmhyReadyHint />
+            </View>
+          )}
           <View style={{ paddingHorizontal: 18 }}>
             <View style={styles.chips}>
               {TABS.map((t) => {
@@ -475,6 +514,21 @@ export default function VideosScreen() {
                     <Text style={{ color: active ? theme.bg : theme.text, fontWeight: '700', fontSize: 14 }}>
                       {t.label + (t.key === 'saved' && activeDownloads ? ' (' + activeDownloads + '↓)' : '')}
                     </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <View style={styles.chips}>
+              {SOURCES.map((s) => {
+                const active = source === s.key;
+                return (
+                  <Pressable
+                    key={s.key}
+                    onPress={() => selectSource(s.key)}
+                    style={[styles.chip, { backgroundColor: active ? theme.text : theme.bar, borderColor: active ? theme.text : theme.muted + '55' }]}
+                  >
+                    <Text style={{ color: active ? theme.bg : theme.text, fontWeight: '700', fontSize: 13 }}>{s.label}</Text>
                   </Pressable>
                 );
               })}

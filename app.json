@@ -21,7 +21,8 @@
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "package": "com.blormf.undefined"
     },
     "web": {
       "output": "server",
@@ -37,7 +38,8 @@
           "imageWidth": 76
         }
       ],
-      "expo-video"
+      "expo-video",
+      "with-fmhy-boot-plugin"
     ],
     "experiments": {
       "typedRoutes": true,

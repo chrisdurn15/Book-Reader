@@ -1,0 +1,11 @@
+{
+  "name": "with-fmhy-boot-plugin",
+  "version": "1.0.0",
+  "main": "with-fmhy-boot.js",
+  "exports": {
+    "./app.plugin.js": "./app.plugin.js"
+  },
+  "dependencies": {
+    "expo/config-plugins": "~10.0.0"
+  }
+}

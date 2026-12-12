@@ -14,9 +14,26 @@ const SOURCES_URL = 'https://fmhy.net/video';
 const SECTIONS = ['stream-aggregators', 'p-stream-forks', 'dedicated-server', 'multi-server'];
 // A day: sites migrate, but not by the hour.
 const TTL_MS = 24 * 60 * 60 * 1000;
-// Probing is parallel, but keep the search snappy.
-const MAX_DISCOVERED = 8;
+// Probing is parallel, but keep the search snappy. The list is ~40 curated sites; taking only the
+// first few of them is what hid ghostflix.st, which plays what the busiest sites cannot.
+const MAX_DISCOVERED = 40;
 const PROBE_TIMEOUT_MS = 6000;
+
+// A route that has been seen to play, learned from the page that played and shaped like
+// "https://ghostflix.st/play?id={id}&type=tv&season={s}&episode={e}". Seeded entries are best guesses
+// that the first success replaces; nothing else here is hand-maintained.
+export const SEED_TEMPLATES: Record<string, string> = {
+  'ghostflix.st': 'https://ghostflix.st/play?id={id}&type=tv&season={s}&episode={e}',
+};
+
+export type SiteRecord = {
+  // Page that played, as a template (see episodeTemplate).
+  template?: string;
+  ok: number;
+  bad: number;
+  at: number;
+};
+export type SiteKnowledge = { templates: Record<string, string>; stats: Record<string, SiteRecord> };
 
 // Hosts that are directories, social links or DRM services rather than scrapeable frontends.
 const BLOCKED = [
@@ -28,12 +45,80 @@ const BLOCKED = [
 ];
 
 const cacheFile = (FileSystem.documentDirectory ?? '') + 'fmhy-sources.json';
+// What past plays taught us lives in its own file: it must survive the source list being rebuilt.
+const recordsFile = (FileSystem.documentDirectory ?? '') + 'fmhy-site-records.json';
 
 // Bump when the ordering logic changes so an old cache cannot keep a stale order alive.
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 type Cache = { v?: number; at: number; sites: Frontside[] };
 
 let memory: Cache | null = null;
+let memoryRecords: Record<string, SiteRecord> | null = null;
+
+async function readRecords(): Promise<Record<string, SiteRecord>> {
+  if (memoryRecords) return memoryRecords;
+  try {
+    const info = await FileSystem.getInfoAsync(recordsFile);
+    if (!info.exists) return (memoryRecords = {});
+    const raw = JSON.parse(await FileSystem.readAsStringAsync(recordsFile)) as Record<string, SiteRecord>;
+    return (memoryRecords = raw && typeof raw === 'object' ? raw : {});
+  } catch {
+    return (memoryRecords = {});
+  }
+}
+
+/** What past attempts taught us: a template per site that has played, and how each site behaved. */
+export async function getSiteKnowledge(): Promise<SiteKnowledge> {
+  const records = await readRecords();
+  const templates: Record<string, string> = { ...SEED_TEMPLATES };
+  const stats: Record<string, SiteRecord> = {};
+  for (const [domain, rec] of Object.entries(records)) {
+    if (rec && rec.template) templates[domain] = rec.template;
+    if (rec) stats[domain] = rec;
+  }
+  return { templates, stats };
+}
+
+/**
+ * Records whether a site played what it was asked for, and the page shape that did it. The page is
+ * turned into a template by the caller, because only it knows the show id and the episode numbers.
+ */
+export async function noteSiteOutcome(domain: string, ok: boolean, template?: string | null): Promise<void> {
+  if (!domain) return;
+  const records = { ...(await readRecords()) };
+  const prev = records[domain] ?? { ok: 0, bad: 0, at: 0 };
+  records[domain] = {
+    ok: prev.ok + (ok ? 1 : 0),
+    bad: prev.bad + (ok ? 0 : 1),
+    at: Date.now(),
+    template: ok && template ? template : prev.template,
+  };
+  memoryRecords = records;
+  try {
+    await FileSystem.writeAsStringAsync(recordsFile, JSON.stringify(records));
+  } catch {
+    // A learning hint is an optimisation; memory still holds it for this session.
+  }
+}
+
+/**
+ * Sites ordered for a retry: ones that have played before first, then ones never tried, and the ones
+ * that just failed last. A failed site is not worth a person's time while an unknown one might work.
+ */
+export function orderForRetry(sites: Frontside[], knowledge: SiteKnowledge): Frontside[] {
+  const score = (domain: string): number => {
+    const rec = knowledge.stats[domain];
+    const template = knowledge.templates[domain] ? 60 : 0;
+    if (!rec) return template;
+    const stale = Date.now() - rec.at > 60 * 60 * 1000;
+    const lastFailed = rec.bad > rec.ok && !stale;
+    return template + rec.ok * 20 - rec.bad * 4 - (lastFailed ? 40 : 0);
+  };
+  return [...sites]
+    .map((site, i) => ({ site, i, score: score(site.domain) }))
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .map((x) => x.site);
+}
 
 function hostOf(url: string): string {
   const m = url.match(/^https?:\/\/([^/?#]+)/i);
@@ -215,13 +300,16 @@ function merge(discovered: Frontside[], bundled: Frontside[]): Frontside[] {
  * Never throws: a failed lookup just means the bundled list is used.
  */
 export async function getFrontsides(): Promise<Frontside[]> {
+  const knowledge = await getSiteKnowledge();
   const cached = await readCache();
-  if (cached) return cached.sites;
+  // A site that has played before is worth trying before one that has never worked, whatever its
+  // markup looks like: that ordering is measured, not hand-maintained.
+  if (cached) return orderForRetry(cached.sites, knowledge);
   const discovered = await discover();
   const sites = await rank(merge(discovered, FRONTSIDES));
   console.log('[fmhy] sources: ' + (discovered.length ? discovered.map((s) => s.domain).join(', ') : 'bundled only'));
   await writeCache({ v: CACHE_VERSION, at: Date.now(), sites });
-  return sites;
+  return orderForRetry(sites, knowledge);
 }
 
 /** Drops the cache so the next search re-checks fmhy. */

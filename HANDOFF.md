@@ -8,6 +8,12 @@ native background-task launcher and a Playwright server that no longer exist in 
 `fmhy-extractor/server.py` still runs and still works, but it is optional (`EXPO_PUBLIC_FMHY_API_URL`)
 and the app does not need it.
 
+**`FRONTSIDE-MINING.md`** records which of the ~40 curated frontsides can actually play a specific
+episode (Red Dwarf S1E6), what their URL shapes and player families are, and how they were measured.
+Read it before changing how sites are discovered, ranked or retried — it is the evidence behind the
+`fmhy-site-records.json` learning and the `MAX_DISCOVERED` change, and it holds the recipe for
+re-mining (`fmhy-extractor/mine/`).
+
 ## What the user wants (their words, condensed)
 
 - Search from a third-party "frontside" list, play **inside the app**, download when possible.
@@ -66,20 +72,23 @@ then the video plays in `expo-video`. The in-app WebView overlay is only a fallb
    — it offers the site's own page in the in-app WebView overlay (with the existing watchdog) instead of
    opening it, because a site that could not serve the episode to the app generally cannot serve it to
    its own page either.
-5. **Second site** (`resolveFmhyStreamElsewhere`): the frontsides address a show by the same TMDB id, so
-   `/tv/<tmdbId>` (then `/series/<tmdbId>`) is opened directly — no search. The page must name the show
-   (`titleMatches`), must list the same season/episode (`seasonEpisode`), and its player must not be the
-   one that just failed (`triedPlayers`, so a clone sharing `player.cinezo.live` is dropped in seconds).
-   **All** ranked sites are candidates, bounded by `ALTERNATIVE_BUDGET_MS = 75000` and a `stopped()`
-   callback, not by a count, and the resolving row names the site being tried. A win is remembered
-   under both page URLs. Two rules that took a phone log to get right: a page that answers with a human
-   check must have it passed (otherwise every Cloudflare site looks empty), and a 404-looking page means
-   "try this site's other show route" while a real page for a different show means the site has no such
-   routes at all. Every outcome is logged (`no show page at …`, `opened "…", not "…"`,
-   `has the show but not S1 E6`, `its player had nothing either`) — a silent `continue` is what made the
-   phone log claim only one site had been tried.
-   **Verified with Playwright only**, and `resolveFmhyStreamElsewhere` can surface the human-check panel
-   mid-hunt on a protected site.
+5. **Second site** (`resolveFmhyStreamElsewhere`): two passes. **Pass 1 — learned route:** a site that
+   has played before keeps its page shape as a template (`episodeTemplate()`, stored in
+   `fmhy-site-records.json`), so `/play?id={id}&type=tv&season={s}&episode={e}` is filled in for the new
+   episode and opened directly: one page load, no search, no detail page, no episode list.
+   **Pass 2 — discovery:** `/tv/<tmdbId>` then `/series/<tmdbId>`, the page must name the show
+   (`titleMatches`), must list the same season/episode (`seasonEpisode`), and its player must not be
+   the one that just failed (`triedPlayers`: a shared player means shared backends). Sites are ordered by
+   measured outcomes (`orderForRetry`: played first, never-tried next, just-failed last), bounded by
+   `ALTERNATIVE_BUDGET_MS = 90000` and a `stopped()` callback, and the resolving row names the site being
+   tried. Two rules that took a phone log to get right: a page that answers with a human check must have
+   it passed (otherwise every Cloudflare site looks empty), and a 404-looking page means "try this site's
+   other show route" while a real page for a different show means the site has no such routes at all.
+   Every outcome is logged (`no show page at …`, `opened "…", not "…"`, `has the show but not S1 E6`,
+   `its known route had nothing`, `its player had nothing either`). A win is remembered under both page
+   URLs *and* as that site's template, so the next episode is one load.
+   **`ghostflix.st` is the one site measured to play S1E6** (see `FRONTSIDE-MINING.md`); it is seeded in
+   `FRONTSIDES`/`SEED_TEMPLATES` as a cold start and its learned record takes over afterwards.
 
 0. **Seasons** (`allEpisodes` in `fmhyWebView.tsx`): the TMDB-backed frontsides keep their episode data
    in JSON on their own origin — `/api/tv-seasons?id=<tmdbId>` and `/api/tv-episodes?id=<tmdbId>&season=<n>`
@@ -263,7 +272,7 @@ Also note: PowerShell mangles backticks and `$` in inline JS — write script fi
 | --- | --- |
 | `src/services/videoSearch/fmhyWebView.tsx` | hidden browser driver, stream capture + `resolveFmhyStream`, item/episode building, human-check panel |
 | `src/services/videoSearch/fmhyScrapeScripts.ts` | every DOM script plus URL helpers (`seasonEpisode`, `isTrailerUrl`, `playerUrlsForHost`, `titleMatches`, `slugId`, `showIdFromUrl`, `withSeasonEpisode`), the season/episode JSON scripts and `RETRY_PLAYER_JS` |
-| `src/services/videoSearch/fmhySources.ts` | discovers frontsides from fmhy.net, ranks them by measured score, caches for a day (`CACHE_VERSION`) |
+| `src/services/videoSearch/fmhySources.ts` | discovers frontsides from fmhy.net, ranks them by measured score, caches for a day (`CACHE_VERSION`), and holds the learned per-site knowledge (`fmhy-site-records.json`: episode-route templates + ok/bad counts) |
 | `src/services/videoSearch/fmhy.ts` | dispatch: remote extractor if configured, otherwise the on-device path |
 | `src/services/archiveVideo.ts` | `VideoResult` / `VideoItem` / `Episode` types (`needsStream`), Internet Archive, Commons, downloads |
 | `src/app/videos.tsx` | screen: search, item list, native player, in-app overlay fallback, downloads |

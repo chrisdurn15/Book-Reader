@@ -8,6 +8,10 @@ export type Frontside = { name: string; domain: string; searchPath: string };
 // Bundled fallback list. The app normally refreshes this from fmhy.net at search time
 // (see fmhySources.ts); this copy is used when fmhy cannot be reached.
 export const FRONTSIDES: Frontside[] = [
+  // Kept as a seed because it was measured playing an episode the busier sites cannot (Red Dwarf
+  // S1E6, a 29 minute mp4 from macdn.hakunaymatata.com with no Referer needed). Sites that are
+  // learned to work are ranked above it anyway; this one is here for a cold start.
+  { name: 'ghostflix', domain: 'ghostflix.st', searchPath: '/search?q=' },
   { name: '7movies', domain: '7movies.mn', searchPath: '/search/?q=' },
   { name: 'arrowtv', domain: 'arrowtv.net', searchPath: '/search/?q=' },
   { name: 'toflix', domain: 'toflix.co', searchPath: '/search/?q=' },
@@ -144,6 +148,44 @@ export function seasonEpisode(url: string): { season: number | null; episode: nu
 export function isTrailerUrl(url: string): boolean {
   if (/^https?:\/\/(?:[a-z0-9-]+\.)*(?:youtube\.com|youtu\.be|vimeo\.com)\//i.test(url)) return true;
   return /[/_.-]trailers?(?:[/_.-]|$)|imdb-video\.media-imdb\.com/i.test(url);
+}
+
+// The same show has the same TMDB id on every frontside, but each site puts that id and the episode
+// numbers somewhere different: "/play?id=326&type=tv&season=1&episode=6", "/watch/show/326-red-dwarf/1/6",
+// "/watch/tv/326?season=1&episode=6". Turning a page that played into a template means the next
+// episode, and the next show, needs no search, no detail page and no episode list — one page load.
+export function episodeTemplate(
+  url: string,
+  showId: string,
+  season: number | null,
+  episode: number | null,
+): string | null {
+  if (season == null || episode == null || !url) return null;
+  let out = String(url);
+  out = out.replace(new RegExp('([?&](?:season|series|s)=)' + season + '(?![0-9])', 'i'), '$1{s}');
+  out = out.replace(new RegExp('([?&](?:episode|ep|e)=)' + episode + '(?![0-9])', 'i'), '$1{e}');
+  // Path segments: "/watch/show/326-red-dwarf/1/6".
+  out = out.replace(new RegExp('[/-]' + season + '/' + episode + '(?=[/?#]|$)'), '/{s}/{e}');
+  if (/^\d+$/.test(showId)) {
+    out = out.replace(new RegExp('([?&](?:id|show|tmdb)=)' + showId + '(?![0-9])', 'i'), '$1{id}');
+    out = out.replace(new RegExp('/' + showId + '(?=[/?#-]|$)', 'g'), '/{id}');
+    // A slug that carries the id ("/326-red-dwarf") is part of the show, not of the route.
+    out = out.replace(/\{id\}[-_][a-z0-9-]+/gi, '{id}');
+  }
+  // Without a season and an episode it is not a template, just the page it came from.
+  return /\{s\}/.test(out) && /\{e\}/.test(out) ? out : null;
+}
+
+export function applyEpisodeTemplate(
+  template: string,
+  showId: string,
+  season: number,
+  episode: number,
+): string {
+  return String(template)
+    .replace(/\{id\}/g, showId)
+    .replace(/\{s\}/g, String(season))
+    .replace(/\{e\}/g, String(episode));
 }
 
 // The TMDB-backed frontsides address a show by its TMDB id, which is the same number in every one of

@@ -19,9 +19,11 @@ import {
   READ_DETAIL_JS,
   READ_PAGE_STATE_JS,
   RETRY_PLAYER_JS,
+  applyEpisodeTemplate,
   classifyProvider,
   detailUrl,
   episodeLabel,
+  episodeTemplate,
   isTrailerUrl,
   playerUrlsForHost,
   searchCandidates,
@@ -37,7 +39,7 @@ import {
   type FrontsideDetail,
   type FrontsideEpisode,
 } from './fmhyScrapeScripts';
-import { getFrontsides } from './fmhySources';
+import { getFrontsides, getSiteKnowledge, noteSiteOutcome } from './fmhySources';
 
 // How many frontsides to try on the device. Each one costs a page load plus render wait, so this is
 // deliberately short: the remote extractor (when configured) walks the whole list instead.
@@ -46,8 +48,8 @@ const DEVICE_FRONTSIDES = 3;
 const MAX_DETAIL_PAGES = 3;
 // How many other sites an episode is looked for on after its own player had nothing to give. Every
 // ranked site is worth one look; the time budget below is what actually ends the hunt.
-const ALTERNATIVE_SITES = 12;
-const ALTERNATIVE_BUDGET_MS = 75000;
+const ALTERNATIVE_SITES = 40;
+const ALTERNATIVE_BUDGET_MS = 90000;
 
 type Pending<T> = {
   resolve: (value: T) => void;
@@ -773,6 +775,7 @@ export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream
       const hit = await captureStream(pageUrl);
       if (!hit) {
         log('gave up on ' + pageUrl);
+        void noteSiteOutcome(hostOf(pageUrl), false).catch(() => {});
         return null;
       }
       const out: ResolvedStream = {
@@ -782,6 +785,15 @@ export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream
       };
       log('stream ' + out.url + (out.headers ? ' (referer ' + out.headers.Referer + ')' : ' (no referer)'));
       resolvedStreams.set(pageUrl, out);
+      // Learn this site's own episode route: the page that just played, with this show's id and this
+      // episode's numbers replaced, is how the same site plays any episode without being searched.
+      const showId = showIdFromUrl(pageUrl);
+      if (showId) {
+        const se = seasonEpisode(pageUrl);
+        void noteSiteOutcome(hostOf(pageUrl), true, episodeTemplate(pageUrl, showId, se.season, se.episode)).catch(
+          () => {},
+        );
+      }
       return out;
     } catch (e) {
       log('capture failed on ' + pageUrl + ': ' + messageOf(e));
@@ -822,22 +834,68 @@ export async function resolveFmhyStreamElsewhere(
   if (!bridge.isMounted()) return give_up('no hidden browser mounted');
   const avoid = triedPlayers.get(failedPageUrl) ?? [];
   const frontsides = await getFrontsides();
+  const knowledge = await getSiteKnowledge();
   const here = hostOf(failedPageUrl);
   const candidates = frontsides.filter((fs) => !sameSiteHost(fs.domain, here)).slice(0, ALTERNATIVE_SITES);
   if (candidates.length === 0) return give_up('no other site to try');
+  const season = want.season;
+  const episode = want.episode;
 
   return bridge.run(async () => {
     // A person is waiting, so the whole hunt is bounded; the page they asked for already failed.
     const deadline = Date.now() + ALTERNATIVE_BUDGET_MS;
     log('looking for show ' + id + ' on ' + candidates.map((c) => c.domain).join(', '));
-    for (const fs of candidates) {
-      if (Date.now() > deadline || stopped?.()) {
-        if (stopped?.()) log('the person moved on; abandoning the search for another site');
-        else log('out of time looking for another site');
-        break;
+    const out_of_time = (): boolean => {
+      if (stopped?.()) {
+        log('the person moved on; abandoning the search for another site');
+        return true;
       }
-      tried.push(fs.domain);
-      onProgress?.('Trying ' + fs.name + '…');
+      if (Date.now() > deadline) {
+        log('out of time looking for another site');
+        return true;
+      }
+      return false;
+    };
+    const worked = (fs: Frontside, pageUrl: string, hit: MediaHit): AlternativeSearch => {
+      const stream: ResolvedStream = {
+        url: hit.url,
+        headers: hit.page ? { Referer: originOf(hit.page) } : undefined,
+      };
+      // Remembered under both pages, so replaying this episode goes straight to the site that can
+      // play it instead of failing over again on the original one.
+      resolvedStreams.set(pageUrl, stream);
+      resolvedStreams.set(failedPageUrl, stream);
+      if (season != null && episode != null) {
+        void noteSiteOutcome(fs.domain, true, episodeTemplate(pageUrl, id, season, episode)).catch(() => {});
+      }
+      log(fs.domain + ' played it: ' + stream.url);
+      return { found: { stream, pageUrl, site: fs.domain }, tried };
+    };
+
+    // Pass 1: a route shape this site has played before — one page load, no search, no episode list.
+    // This is what lets a site that worked last week work now without rediscovering how it works.
+    if (season != null && episode != null) {
+      for (const fs of candidates) {
+        if (out_of_time()) break;
+        const template = knowledge.templates[fs.domain];
+        if (!template) continue;
+        tried.push(fs.domain);
+        onProgress?.('Trying ' + fs.name + '…');
+        const url = applyEpisodeTemplate(template, id, season, episode);
+        log(fs.domain + ': trying its known route ' + url);
+        const hit = await captureStream(url, avoid).catch(() => null);
+        if (hit) return worked(fs, url, hit);
+        log(fs.domain + ': its known route had nothing');
+      }
+    }
+
+    // Pass 2: the show page, then whatever episode links that page offers.
+    for (const fs of candidates) {
+      if (out_of_time()) break;
+      if (!tried.includes(fs.domain)) {
+        tried.push(fs.domain);
+        onProgress?.('Trying ' + fs.name + '…');
+      }
       for (const url of showUrlsForId(fs, id)) {
         if (Date.now() > deadline || stopped?.()) break;
         try {
@@ -886,22 +944,15 @@ export async function resolveFmhyStreamElsewhere(
           const hit = await captureStream(match.url, avoid);
           if (!hit) {
             log(fs.domain + ': its player had nothing either');
+            void noteSiteOutcome(fs.domain, false).catch(() => {});
             break;
           }
-          const stream: ResolvedStream = {
-            url: hit.url,
-            headers: hit.page ? { Referer: originOf(hit.page) } : undefined,
-          };
-          // Remembered under both pages, so replaying this episode goes straight to the site that
-          // can play it instead of failing over again on the original one.
-          resolvedStreams.set(match.url, stream);
-          resolvedStreams.set(failedPageUrl, stream);
-          log(fs.domain + ' played it: ' + stream.url);
-          return { found: { stream, pageUrl: match.url, site: fs.domain }, tried };
+          return worked(fs, match.url, hit);
         } catch (e) {
           log(fs.domain + ' could not be tried: ' + messageOf(e));
         }
       }
+      void noteSiteOutcome(fs.domain, false).catch(() => {});
     }
     return give_up('no other site has show ' + id);
   });

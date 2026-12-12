@@ -28,10 +28,6 @@
       "output": "server",
       "favicon": "./assets/images/favicon.png"
     },
-    "plugins": [
-      "expo-background-task",
-      "with-fmhy-boot-plugin"
-    ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true

@@ -19,6 +19,7 @@ import {
   READ_PAGE_STATE_JS,
   classifyProvider,
   detailUrl,
+  episodeLabel,
   playerUrls,
   searchUrl,
   slugId,
@@ -185,14 +186,6 @@ class FmhyBridge {
     waiter.resolve();
   }
 
-  onLoadError(error: string): void {
-    const waiter = this.loadWaiter;
-    if (!waiter) return;
-    this.loadWaiter = null;
-    clearTimeout(waiter.timer);
-    waiter.reject(new Error(error));
-  }
-
   onMessage(raw: string): void {
     let msg: { __fmhy?: string; ok?: boolean; data?: unknown; error?: string } | null = null;
     try {
@@ -255,9 +248,12 @@ export function FmhyWebViewHost() {
       domStorageEnabled
       originWhitelist={['*']}
       setSupportMultipleWindows={false}
+      // Desktop Chrome UA, matching the headless extractor: the frontsides serve their richer
+      // result markup to it, and Cloudflare treats a bare app UA as a bot.
+      userAgent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
       onLoadEnd={() => bridge.onLoadEnd()}
-      onError={() => bridge.onLoadError('the frontside could not be loaded')}
-      onHttpError={() => bridge.onLoadError('the frontside returned an error page')}
+      // No onError/onHttpError handler on purpose: Cloudflare serves its challenge with 403/503, and
+      // rejecting the load there would abort before the challenge JS has a chance to run.
       onMessage={(event: WebViewMessageEvent) => bridge.onMessage(event.nativeEvent.data)}
     />
   );
@@ -279,6 +275,24 @@ async function waitForRender(timeoutMs = 15000): Promise<void> {
     }
     await sleep(600);
   }
+}
+
+async function readCards(): Promise<FrontsideCard[]> {
+  // The result grid is filled in by the SPA after the document is ready, so poll for a moment
+  // instead of reading once and giving up on an empty list.
+  const deadline = Date.now() + 8000;
+  let cards: FrontsideCard[] = [];
+  while (Date.now() < deadline) {
+    try {
+      const found = await bridge.evalInPage<FrontsideCard[]>(READ_CARDS_JS, 5000);
+      if (Array.isArray(found) && found.length > 0) return found;
+      if (Array.isArray(found)) cards = found;
+    } catch {
+      // Not ready yet.
+    }
+    await sleep(800);
+  }
+  return cards;
 }
 
 async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDetail | null> {
@@ -329,8 +343,7 @@ export async function searchFmhyOnDevice(
       try {
         await bridge.load(searchUrl(fs, q));
         await waitForRender();
-        const cards = await bridge.evalInPage<FrontsideCard[]>(READ_CARDS_JS, 6000);
-        const usable = Array.isArray(cards) ? cards : [];
+        const usable = await readCards();
         tried.push(fs.name + ': ' + usable.length + ' card(s)');
         for (const card of usable) {
           if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
@@ -381,7 +394,7 @@ export async function loadFmhyItemOnDevice(id: string): Promise<VideoItem> {
     key: 'fmhy:' + id + ':' + i,
     itemId: id,
     file: detail.title || id,
-    title: url,
+    title: episodeLabel(url, i),
     season: null,
     episode: null,
     url,

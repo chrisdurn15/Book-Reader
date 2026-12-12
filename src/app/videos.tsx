@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Image, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { requireOptionalNativeModule, useEventListener } from 'expo';
+import { ActivityIndicator, Alert, BackHandler, FlatList, Image, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { useEventListener } from 'expo';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
+import { WebView } from 'react-native-webview';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
-import { fmhyReport } from '../services/fmhyReady';
 import { FmhyWebViewHost } from '../services/videoSearch/fmhyWebView';
 import { type VideoSource } from '../services/videoSearch/fmhy';
 import {
@@ -51,6 +51,16 @@ function epLabel(season: number | null, episode: number | null): string {
   return '';
 }
 
+// Archive and Commons links point straight at a media file, which the native player can open.
+// Frontside links are player/embed pages ("/movie/x", "youtube.com/embed/…") with no media
+// extension: those have to run in a browser.
+function isStreamableMedia(uri: string): boolean {
+  const path = uri.split(/[?#]/)[0];
+  if (/\.(mp4|m4v|webm|mov|m3u8|mp3|m4a|aac|ogg|ogv)$/i.test(path)) return true;
+  // A downloaded file from the library is always local and playable.
+  return /^file:/i.test(uri);
+}
+
 export default function VideosScreen() {
   const params = useLocalSearchParams<{ theme?: string }>();
   const theme = THEMES[(params.theme as ThemeKey) in THEMES ? (params.theme as ThemeKey) : 'paper'];
@@ -81,6 +91,9 @@ export default function VideosScreen() {
   // Set when a new video should start as soon as it has loaded; a play() sent while it is
   // still loading can be dropped.
   const [wantPlay, setWantPlay] = useState(false);
+  // Embeds and provider pages are ordinary web pages, not media files, so they are opened in an
+  // in-app WebView instead of the native player.
+  const [webPage, setWebPage] = useState<string | null>(null);
 
   useEventListener(player, 'statusChange', ({ status }) => {
     if (status === 'readyToPlay' && wantPlay) {
@@ -97,6 +110,19 @@ export default function VideosScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!webPage) return;
+    // Android back closes the in-app player instead of leaving the screen.
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setWantPlay(false);
+      player.pause();
+      setPlaylist(null);
+      setWebPage(null);
+      return true;
+    });
+    return () => sub.remove();
+  }, [webPage, player]);
+
   function toggleAutoplay(on: boolean) {
     setAutoplay(on);
     void saveVideoPrefs({ autoplay: on });
@@ -110,6 +136,12 @@ export default function VideosScreen() {
     const index = playlist.index + 1;
     const next = playlist.tracks[index];
     setPlaylist({ tracks: playlist.tracks, index });
+    // The next row may be an embed page rather than a media file; hand it to the in-app browser.
+    if (!isStreamableMedia(next.uri)) {
+      setWantPlay(false);
+      setWebPage(next.uri);
+      return;
+    }
     setWantPlay(true);
     if (Platform.OS === 'android') {
       player.replace(next.uri, true);
@@ -121,19 +153,6 @@ export default function VideosScreen() {
 
   const [dl, setDl] = useState<Record<string, DownloadState>>(downloadStates());
   const [saved, setSaved] = useState<SavedVideo[]>([]);
-
-  // Listen for the extractor boot signal. The native BootLauncher emits FMHY_READY with `{ ok, error }`
-  // once /health answers, so the hint clears on the ready payload. requireOptionalNativeModule keeps
-  // the web build happy where there is no native module; the listener registration is unconditional so
-  // the hook order stays stable, and a no-op handles the web build where the module is undefined.
-  const BootLauncher = requireOptionalNativeModule('fmhy-extractor-launcher');
-  const report = (payload: any) => fmhyReport('ready' in payload && (payload as { ok?: boolean }).ok ? 'ready' : 'error', (payload as { error?: string }).error || '');
-  // requireOptionalNativeModule returns null on native when the module isn't compiled, and
-  // useEventListener calls eventEmitter.addListener(...) unconditionally, so passing null crashes
-  // ("Cannot read property 'addListener' of null"). Pass a null-safe emitter so the listener only
-  // fires when the BootLauncher actually exists; the hint stays until the ready payload arrives.
-  const NOOP_EMITTER: { addListener: () => { remove: () => void } } = { addListener: () => ({ remove: () => {} }) };
-  useEventListener(BootLauncher ?? NOOP_EMITTER, 'FMHY_READY', report);
   
 
   useEffect(() => {
@@ -231,10 +250,20 @@ export default function VideosScreen() {
   }
 
   async function play(tracks: Track[], index: number) {
+    const track = tracks[index];
     setPlaylist({ tracks, index });
+    // The frontsides hand back embed and provider *pages*, not media files. expo-video would fail on
+    // those, so they go to the in-app browser, which can actually play them.
+    if (!isStreamableMedia(track.uri)) {
+      setWantPlay(false);
+      player.pause();
+      setWebPage(track.uri);
+      return;
+    }
+    setWebPage(null);
     setWantPlay(true);
     try {
-      await player.replaceAsync(tracks[index].uri);
+      await player.replaceAsync(track.uri);
       player.play();
     } catch (e) {
       setPlaylist(null);
@@ -269,6 +298,7 @@ export default function VideosScreen() {
     setWantPlay(false);
     player.pause();
     setPlaylist(null);
+    setWebPage(null);
   }
 
   function confirmDownload(eps: Episode[], label: string) {
@@ -340,7 +370,7 @@ export default function VideosScreen() {
 
   // ---------- player ----------
 
-  const playerBlock = nowPlaying && (
+  const playerBlock = nowPlaying && !webPage && (
     <View style={{ backgroundColor: '#000' }}>
       <VideoView player={player} style={styles.video} fullscreenOptions={{ enable: true }} contentFit="contain" />
       <View style={[styles.nowRow, { backgroundColor: theme.bar }]}>
@@ -602,6 +632,30 @@ export default function VideosScreen() {
           )}
         </>
       )}
+
+      {webPage ? (
+        <View style={styles.webOverlay}>
+          <View style={[styles.webHeader, { backgroundColor: theme.bar }]}>
+            <Text numberOfLines={1} style={{ flex: 1, color: theme.text, fontWeight: '600' }}>
+              {nowPlaying ? nowPlaying.title : 'Video'}
+            </Text>
+            <Pressable onPress={stopPlaying} hitSlop={10}>
+              <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16 }}>Close</Text>
+            </Pressable>
+          </View>
+          <WebView
+            source={{ uri: webPage }}
+            style={styles.webFrame}
+            originWhitelist={['*']}
+            javaScriptEnabled
+            domStorageEnabled
+            allowsInlineMediaPlayback
+            allowsFullscreenVideo
+            mediaPlaybackRequiresUserAction={false}
+            setSupportMultipleWindows={false}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -621,4 +675,8 @@ const styles = StyleSheet.create({
   smallBtn: { paddingVertical: 7, paddingHorizontal: 12, borderRadius: 8 },
   video: { width: '100%', aspectRatio: 16 / 9 },
   nowRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 10 },
+  // Full-screen in-app browser for embed / provider pages.
+  webOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#000' },
+  webHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingTop: 8, paddingBottom: 10 },
+  webFrame: { flex: 1, backgroundColor: '#000' },
 });

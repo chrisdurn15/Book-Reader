@@ -11,7 +11,7 @@
 import { getRandomUserAgent } from '../../constants/network';
 import { Episode, VideoItem, VideoResult, type SearchMode } from '../archiveVideo';
 import { loadFmhyItemOnDevice, searchFmhyOnDevice } from './fmhyWebView';
-import { slugId } from './fmhyScrapeScripts';
+import { episodeLabel, slugId } from './fmhyScrapeScripts';
 
 export type VideoSource = 'archive' | 'commons' | 'fmhy';
 
@@ -127,10 +127,10 @@ async function loadFmhyItemRemote(id: string, signal?: AbortSignal): Promise<{ i
   const urls = result.urls || [];
   // One episode per playable link so the player can switch embed/direct.
   const episodes: Episode[] = urls.map((url: string, i: number) => ({
-    key: `fmhy-${id}-${i}`,
+    key: `fmhy:${id}:${i}`,
     itemId: id,
     file: result.title || id,
-    title: urls[i],
+    title: episodeLabel(url, i),
     season: null,
     episode: null,
     url,

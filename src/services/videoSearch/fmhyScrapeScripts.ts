@@ -73,6 +73,14 @@ export function classifyProvider(urls: string[]): 'embed' | 'direct' | null {
   return null;
 }
 
+// The player lists one row per playable link; a raw URL as a row title is unreadable, so label it by
+// what it actually is.
+export function episodeLabel(url: string, index: number): string {
+  const kind = classifyProvider([url]);
+  const what = kind === 'embed' ? 'Embed player' : kind === 'direct' ? 'Direct stream' : 'Player';
+  return what + ' ' + (index + 1);
+}
+
 // The app turns a frontsideo title into an id the API can be asked for again (/result/<id>).
 export function slugId(title: string, fallback: string): string {
   const slug = title

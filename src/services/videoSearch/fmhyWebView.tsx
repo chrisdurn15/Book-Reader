@@ -13,6 +13,7 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { Episode, VideoItem, VideoResult } from '../archiveVideo';
 import {
   CLICK_PLAY_JS,
+  OPEN_SEARCH_JS,
   READ_CARDS_JS,
   READ_DETAIL_JS,
   READ_PAGE_STATE_JS,
@@ -23,6 +24,7 @@ import {
   searchCandidates,
   slugId,
   titleMatches,
+  typeSearchExpression,
   type Frontside,
   type FrontsideCard,
   type FrontsideDetail,
@@ -65,6 +67,7 @@ class FmhyBridge {
   private attachWaiters: (() => void)[] = [];
   private readyWaiters: (() => void)[] = [];
   private loaded = false;
+  private host = '';
   private pending = new Map<string, Pending<unknown>>();
   private loadWaiter: Pending<void> | null = null;
   private seq = 0;
@@ -86,6 +89,23 @@ class FmhyBridge {
   /** True once the hidden WebView is mounted and can be driven. */
   isMounted(): boolean {
     return this.handle != null;
+  }
+
+  /**
+   * Stops pop-up and redirect ads from taking the page over. These sites open ads through
+   * `window.open` and through plain `location.href`s; the https ones that iOS resolves as universal
+   * links are what launch the Amazon app. Sub-frames are always allowed so players keep working.
+   */
+  allowsNavigation(url: string): boolean {
+    if (!url || url === 'about:blank') return true;
+    // itms-apps:, intent:, market:, tel:, mailto: - iOS hands these to another app.
+    if (!/^https?:/i.test(url)) return false;
+    if (!this.host) return true;
+    const m = url.match(/^https?:\/\/([^/?#]+)/i);
+    if (!m) return false;
+    const host = m[1].toLowerCase().replace(/^www\./, '');
+    const current = this.host.toLowerCase().replace(/^www\./, '');
+    return host === current || host.endsWith('.' + current) || current.endsWith('.' + host);
   }
 
   private async waitForHandle(timeoutMs = 8000): Promise<WebViewHandle> {
@@ -133,6 +153,7 @@ class FmhyBridge {
 
   async load(url: string, timeoutMs = 25000): Promise<void> {
     const handle = await this.waitForReady();
+    this.host = hostOf(url);
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.loadWaiter === waiter) this.loadWaiter = null;
@@ -252,6 +273,13 @@ export function FmhyWebViewHost() {
       // Desktop Chrome UA, matching the headless extractor: the frontsides serve their richer
       // result markup to it, and Cloudflare treats a bare app UA as a bot.
       userAgent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+      // App schemes (itms-apps:, intent:, market:, tel:) are refused in every frame, since an ad
+      // iframe can fire one just as well as the top frame. Cross-site top-frame navigation is
+      // refused too; iframes on other hosts stay allowed so players keep working.
+      onShouldStartLoadWithRequest={(req) => {
+        if (req.url !== 'about:blank' && !/^https?:/i.test(req.url)) return false;
+        return !req.isTopFrame || bridge.allowsNavigation(req.url);
+      }}
       onLoadEnd={() => bridge.onLoadEnd()}
       // No onError/onHttpError handler on purpose: Cloudflare serves its challenge with 403/503, and
       // rejecting the load there would abort before the challenge JS has a chance to run.
@@ -285,8 +313,8 @@ async function waitForRender(timeoutMs = 10000): Promise<boolean> {
  * "red dwarf" come back as The Mentalist and Loki. The search results replace that grid a moment
  * later, once the SPA has applied ?q=.
  */
-async function readCards(query: string): Promise<FrontsideCard[]> {
-  const deadline = Date.now() + 12000;
+async function readCards(query: string, timeoutMs = 12000): Promise<FrontsideCard[]> {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
       const found = await bridge.evalInPage<FrontsideCard[]>(READ_CARDS_JS, 5000);
@@ -303,15 +331,12 @@ async function readCards(query: string): Promise<FrontsideCard[]> {
 }
 
 async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDetail | null> {
-  await bridge.load(detailUrl(fs, card.id));
-  await waitForRender();
-  // Frontsides that lazily mount the player behind a Play control need one click.
-  try {
-    await bridge.evalInPage<boolean>(CLICK_PLAY_JS, 3000);
-  } catch {
-    // No play control: the player may already be in the DOM.
-  }
-  const deadline = Date.now() + 9000;
+  const pageUrl = detailUrl(fs, card.id);
+  await bridge.load(pageUrl);
+  if (!(await waitForRender(8000))) return null;
+  // Players mount lazily, so click a Play control a couple of times while polling.
+  const deadline = Date.now() + 14000;
+  let clicks = 0;
   while (Date.now() < deadline) {
     const detail = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000);
     const urls = playerUrlsForHost(detail?.urls, fs.domain);
@@ -324,9 +349,21 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
         source: detail.source || fs.domain,
       };
     }
+    if (clicks < 2) {
+      clicks++;
+      try {
+        await bridge.evalInPage<boolean>(CLICK_PLAY_JS, 3000);
+      } catch {
+        // No play control on this page.
+      }
+      await sleep(1200);
+      continue;
+    }
     await sleep(700);
   }
-  return null;
+  // Last resort: hand back the site's own movie page. It opens in the in-app browser, where the
+  // site's player does work even when its embed URL cannot be read out of the DOM.
+  return { urls: [pageUrl], title: card.title, year: card.year || '', thumb: '', source: fs.domain, page: true };
 }
 
 export async function searchFmhyOnDevice(
@@ -347,31 +384,58 @@ export async function searchFmhyOnDevice(
     const results: VideoResult[] = [];
     const tried: string[] = [];
     let opened = 0;
-    // Whole-search budget: three candidate URLs per site would otherwise be able to run for minutes.
-    const deadline = Date.now() + 45000;
+    // Whole-search budget: typing into a box plus three URL patterns per site can add up.
+    const deadline = Date.now() + 60000;
 
     for (const fs of frontsides.slice(0, DEVICE_FRONTSIDES)) {
       if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
       if (Date.now() > deadline) break;
-      // Try the search URL variants until one returns cards that actually match the query. A site
-      // that ignores ?q= still renders its trending grid, and those cards are not search results.
+
+      // 1) Always drive the site's own search box first. Most of these SPAs ignore ?q= and only run
+      //    a search when the input is used, which is why URL-only searching found nothing.
       let cards: FrontsideCard[] = [];
-      for (const url of searchCandidates(fs, q)) {
-        if (signal?.aborted || Date.now() > deadline) break;
-        try {
-          await bridge.load(url);
-          if (!(await waitForRender())) {
-            tried.push(fs.name + ': did not render');
-            continue;
+      try {
+        await bridge.load(`https://${fs.domain}/`);
+        // Best effort: a page that never settles may still have a usable search box.
+        await waitForRender(8000);
+        let typed = await bridge.evalInPage<boolean>(typeSearchExpression(q), 4000);
+        if (!typed) {
+          // Search box hidden behind a magnifier button: open it and try once more.
+          try {
+            await bridge.evalInPage<boolean>(OPEN_SEARCH_JS, 3000);
+          } catch {
+            // No search affordance on this page.
           }
-          const hits = await readCards(q);
-          tried.push(fs.name + ': ' + hits.length + ' match');
-          if (hits.length > 0) {
-            cards = hits;
-            break;
+          await sleep(900);
+          typed = await bridge.evalInPage<boolean>(typeSearchExpression(q), 4000);
+        }
+        if (typed) {
+          const hits = await readCards(q, 15000);
+          tried.push(fs.name + ': typed, ' + hits.length + ' match');
+          if (hits.length > 0) cards = hits;
+        } else {
+          tried.push(fs.name + ': no search box');
+        }
+      } catch (e) {
+        tried.push(fs.name + ': ' + messageOf(e));
+      }
+
+      // 2) Fall back to the URL patterns when typing the box was not enough.
+      if (cards.length === 0) {
+        for (const url of searchCandidates(fs, q)) {
+          if (signal?.aborted || Date.now() > deadline) break;
+          try {
+            await bridge.load(url);
+            if (!(await waitForRender())) continue;
+            const hits = await readCards(q, 8000);
+            tried.push(fs.name + ' url: ' + hits.length + ' match');
+            if (hits.length > 0) {
+              cards = hits;
+              break;
+            }
+          } catch (e) {
+            tried.push(fs.name + ': ' + messageOf(e));
           }
-        } catch (e) {
-          tried.push(fs.name + ': ' + messageOf(e));
         }
       }
       for (const card of cards) {
@@ -422,7 +486,7 @@ export async function loadFmhyItemOnDevice(id: string): Promise<VideoItem> {
     key: 'fmhy:' + id + ':' + i,
     itemId: id,
     file: detail.title || id,
-    title: episodeLabel(url, i),
+    title: detail.page ? 'Open on ' + detail.source : episodeLabel(url, i),
     season: null,
     episode: null,
     url,

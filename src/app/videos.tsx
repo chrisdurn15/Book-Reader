@@ -46,6 +46,17 @@ const SOURCES: { key: VideoSource; label: string }[] = [
 ];
 type Row = { type: 'season'; season: number | null; eps: Episode[] } | { type: 'ep'; ep: Episode };
 
+function hostOfUrl(url: string): string {
+  const m = url.match(/^https?:\/\/([^/?#]+)/i);
+  return m ? m[1].toLowerCase().replace(/^www\./, '') : '';
+}
+
+// True when the two hosts are the same site (including sub-domains).
+function sameSite(a: string, b: string): boolean {
+  if (!a || !b) return true;
+  return a === b || a.endsWith('.' + b) || b.endsWith('.' + a);
+}
+
 function epLabel(season: number | null, episode: number | null): string {
   if (season != null && episode != null) return 'S' + season + ' E' + episode;
   if (episode != null) return 'E' + episode;
@@ -661,6 +672,14 @@ export default function VideosScreen() {
             allowsFullscreenVideo
             mediaPlaybackRequiresUserAction={false}
             setSupportMultipleWindows={false}
+            // Ad pop-ups on these players redirect to other sites, and the https ones iOS resolves as
+            // universal links are what launch the Amazon app. App schemes are refused in every frame;
+            // top-frame navigation must stay on the site's own host. Player iframes are untouched.
+            onShouldStartLoadWithRequest={(req) => {
+              if (req.url !== 'about:blank' && !/^https?:/i.test(req.url)) return false;
+              if (!req.isTopFrame) return true;
+              return sameSite(hostOfUrl(req.url), hostOfUrl(webPage ?? ''));
+            }}
           />
         </View>
       ) : null}

@@ -25,7 +25,15 @@ export const FRONTSIDES: Frontside[] = [
 ];
 
 export type FrontsideCard = { id: string; title: string; year: string };
-export type FrontsideDetail = { urls: string[]; title: string; year: string; thumb: string; source: string };
+export type FrontsideDetail = {
+  urls: string[];
+  title: string;
+  year: string;
+  thumb: string;
+  source: string;
+  // True when the only URL is the site's own movie page (no embed could be read from the DOM).
+  page?: boolean;
+};
 
 export function searchUrl(fs: Frontside, query: string): string {
   return `https://${fs.domain}${fs.searchPath}${encodeURIComponent(query)}`;
@@ -158,14 +166,20 @@ export const READ_CARDS_JS = `() => {
     if (title.replace(/\\d+/g, '') === title && /^(Home|Menu|Movies|TV|Shows|Login|Search|Results|Discover)/i.test(title)) return;
     add(href, title, '');
   });
-  // 2) Fallback for sites that changed their markup: any poster/title link into a detail route.
+  // 2) Fallback for sites that changed their markup: poster/title links, not just known routes.
+  //    Many SPAs render results as <a><img alt="Title"></a> with arbitrary paths.
   if (cards.length === 0) {
     $$('a[href]').forEach((a) => {
       const href = a.getAttribute('href') || '';
-      if (!/(\\/movie\\/|\\/watch\\/|\\/tv\\/|\\/series\\/)/i.test(href)) return;
-      let title = '';
+      if (/^\\s*(#|javascript:|mailto:|tel:)/i.test(href)) return;
       const img = a.querySelector('img');
+      const path = href.replace(/^https?:\\/\\/[^/]+/i, '');
+      // A poster image is enough; without one, require a detail-looking route.
+      if (!img && !/(\\/movie\\/|\\/watch\\/|\\/tv\\/|\\/series\\/|\\/title\\/)/i.test(href)) return;
+      if (!path || path === '/' || /^\\/(search|genre|movies?|tv|shows?|anime|watchlist|login|signup|dmca|settings)\\/?$/i.test(path)) return;
+      let title = '';
       if (img && img.getAttribute('alt')) title = img.getAttribute('alt');
+      if (!title) title = a.getAttribute('title') || a.getAttribute('aria-label') || '';
       if (!title) title = a.textContent || '';
       title = String(title).trim().replace(/\\s+/g, ' ');
       if (!title || title.length < 2) return;
@@ -174,6 +188,44 @@ export const READ_CARDS_JS = `() => {
   }
   return cards.slice(0, 24);
 }`;
+
+// Some sites hide the search input behind a magnifier button; click it before trying to type.
+export const OPEN_SEARCH_JS = `() => {
+  const nodes = Array.from(document.querySelectorAll('button, a, [role="button"], [aria-label]'));
+  for (const el of nodes) {
+    const label = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.textContent || '')).toLowerCase();
+    if (!label.includes('search')) continue;
+    try { el.click(); return true; } catch (e) {}
+  }
+  return false;
+}`;
+
+// Types the query into the site's own search box and submits it. Several frontsides ignore the
+// ?q= parameter entirely and only search when the box is used, so this is the reliable fallback.
+export function typeSearchExpression(query: string): string {
+  return `() => {
+  const box = document.querySelector('input[type="search"], input[name="q"], input[name="s"], input[placeholder*="earch"], input[placeholder*="Search"]');
+  if (!box) return false;
+  const value = ${JSON.stringify(query)};
+  try { box.focus(); } catch (e) {}
+  try {
+    const proto = box.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+    setter.call(box, value);
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+    box.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+  } catch (e) {
+    return false;
+  }
+  try {
+    if (box.form && box.form.requestSubmit) box.form.requestSubmit();
+    else if (box.form && box.form.submit) box.form.submit();
+  } catch (e) {}
+  return true;
+}`;
+}
 
 // Some frontsides only show a "Play" control on the detail page and then swap in the player.
 export const CLICK_PLAY_JS = `() => {
@@ -200,7 +252,11 @@ export const READ_DETAIL_JS = `() => {
     urls.push(u);
   };
   Array.from(document.querySelectorAll('iframe')).forEach((el) => {
-    add(el.getAttribute('src') || el.src);
+    add(el.getAttribute('src') || el.getAttribute('data-src') || el.src);
+  });
+  Array.from(document.querySelectorAll('video')).forEach((el) => {
+    add(el.currentSrc || el.getAttribute('src') || el.getAttribute('data-src'));
+    Array.from(el.querySelectorAll('source')).forEach((s) => add(s.getAttribute('src')));
   });
   Array.from(document.querySelectorAll('a[href], button, [data-provider-url]')).forEach((el) => {
     const d = el.getAttribute('data-provider-url');

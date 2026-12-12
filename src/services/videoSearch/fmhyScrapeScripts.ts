@@ -104,10 +104,13 @@ export function titleMatches(title: string, query: string): boolean {
 export function searchCandidates(fs: Frontside, query: string): string[] {
   const q = encodeURIComponent(query);
   const urls = [
-    searchUrl(fs, query),
+    // Path-based search. catflix serves results at /search/movie/<q> (which canonicalises to
+    // /browse/<q>) and many TMDB-backed frontsides copy that shape; ?q= returns the home grid.
+    `https://${fs.domain}/search/movie/${q}`,
     `https://${fs.domain}/search?q=${q}`,
-    // 7movies-style sites redirect their /search route to the home page with these params.
+    searchUrl(fs, query),
     `https://${fs.domain}/?q=${q}&search=1`,
+    `https://${fs.domain}/browse/${q}`,
   ];
   return Array.from(new Set(urls));
 }
@@ -149,7 +152,15 @@ export const READ_CARDS_JS = `() => {
     if (!id) return;
     id = String(id).split('?')[0].split('#')[0].trim().replace(/\\/$/, '');
     if (!id) return;
-    if (!title) title = id;
+    if (!title) {
+      // Poster-only cards carry no text at all (catflix renders <a><img alt="">), but the URL slug
+      // still names the title: "/media/tmdb-tv-326-red-dwarf" -> "red dwarf".
+      const seg = id.split('/').filter(Boolean).pop() || id;
+      title = seg
+        .replace(/^tmdb-(movie|tv)-\\d+-/i, '')
+        .replace(/^(movie|tv|watch|series|media)-/i, '')
+        .replace(/[-_]+/g, ' ');
+    }
     if (seen.has(id)) return;
     seen.add(id);
     cards.push({ id, title: String(title).trim().replace(/\\s+/g, ' ').slice(0, 80), year: year || '' });
@@ -182,7 +193,7 @@ export const READ_CARDS_JS = `() => {
       if (!title) title = a.getAttribute('title') || a.getAttribute('aria-label') || '';
       if (!title) title = a.textContent || '';
       title = String(title).trim().replace(/\\s+/g, ' ');
-      if (!title || title.length < 2) return;
+      // An empty title is fine: add() derives one from the URL slug.
       add(href, title, '');
     });
   }

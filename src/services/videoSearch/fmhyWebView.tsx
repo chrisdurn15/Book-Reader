@@ -81,6 +81,22 @@ function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+// Diagnostics for the phone. Turning a captured stream into native playback is the half of this
+// feature a Playwright session cannot check, so every step that can fail says why, under one tag.
+function log(message: string): void {
+  console.log('[fmhy] ' + message);
+}
+
+// What the page's player actually asked for: the only evidence that a stream ever existed.
+function describeMedia(media: MediaHit[]): string {
+  if (media.length === 0) return 'no media request seen';
+  return (
+    media.length +
+    ' media request(s): ' +
+    media.map((m) => (m.hls ? 'hls ' : '') + m.url + (m.page ? ' from ' + m.page : '')).join(' | ')
+  );
+}
+
 // Media the native player can open directly, as opposed to a page that has to be prepared first.
 function isMediaFile(url: string): boolean {
   return /\.(mp4|m4v|webm|mov|m3u8|mpd)$/i.test(url.split(/[?#]/)[0]);
@@ -119,6 +135,11 @@ class FmhyBridge {
 
   clearMedia(): void {
     this.media = [];
+  }
+
+  /** Everything the current page has asked for, for the log. */
+  seenMedia(): MediaHit[] {
+    return this.media;
   }
 
   /** The best stream URL captured so far: a playlist if one was seen, otherwise a plain file. */
@@ -533,9 +554,11 @@ async function passChallengeIfNeeded(): Promise<void> {
   }
   if (!state || !state.widget || state.filled) return;
   // Surface the browser just long enough for the person to tick the box, then hide it again.
+  log('human check shown');
   showChallenge(true);
   const passed = await waitForHumanCheck();
   showChallenge(false);
+  log('human check ' + (passed ? 'passed' : 'timed out'));
   if (passed) await waitForRender(8000);
 }
 
@@ -666,20 +689,31 @@ export function forgetFmhyStream(pageUrl: string): void {
  */
 export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream | null> {
   const cached = resolvedStreams.get(pageUrl);
-  if (cached) return cached;
-  if (!bridge.isMounted()) return null;
+  if (cached) {
+    log('reusing captured stream ' + cached.url);
+    return cached;
+  }
+  if (!bridge.isMounted()) {
+    log('no hidden browser mounted');
+    return null;
+  }
   return bridge.run(async () => {
     try {
       const hit = await captureStream(pageUrl);
-      if (!hit) return null;
+      if (!hit) {
+        log('gave up on ' + pageUrl);
+        return null;
+      }
       const out: ResolvedStream = {
         url: hit.url,
         // Without a Referer from the player's own site these CDNs answer 403.
         headers: hit.page ? { Referer: originOf(hit.page) } : undefined,
       };
+      log('stream ' + out.url + (out.headers ? ' (referer ' + out.headers.Referer + ')' : ' (no referer)'));
       resolvedStreams.set(pageUrl, out);
       return out;
-    } catch {
+    } catch (e) {
+      log('capture failed on ' + pageUrl + ': ' + messageOf(e));
       return null;
     } finally {
       // The page's own player is not needed any more, and leaving it running would be heard.
@@ -694,23 +728,43 @@ export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream
  * bridge to the main frame only — so the reliable move is to open that iframe as the page itself.
  */
 async function captureStream(pageUrl: string): Promise<MediaHit | null> {
+  log('opening ' + pageUrl);
   await bridge.load(pageUrl);
-  if (!(await waitForRender(12000))) return null;
+  if (!(await waitForRender(12000))) {
+    log('page never settled: ' + pageUrl + ' (' + describeMedia(bridge.seenMedia()) + ')');
+    return null;
+  }
   await passChallengeIfNeeded();
   // Some frontsides play straight in their own page, which is the cheap case.
   const direct = await bridge.waitForMedia(2500);
-  if (direct) return direct;
+  if (direct) {
+    log('stream played in the page itself');
+    return direct;
+  }
 
   const detail = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000).catch(() => null);
-  const frame = (detail?.urls ?? []).find((u) => u !== pageUrl && !isTrailerUrl(u) && !isMediaFile(u));
+  const offered = (detail?.urls ?? []).filter((u) => u !== pageUrl && !isMediaFile(u));
+  const frame = offered.find((u) => !isTrailerUrl(u));
+  log(
+    'no stream in the page; it offers ' +
+      (offered.length > 0 ? offered.join(' ') : 'no player embed') +
+      (frame ? '; opening ' + frame : ''),
+  );
   if (frame) {
     await bridge.load(frame);
     await passChallengeIfNeeded();
     const hit = await bridge.waitForMedia(12000);
-    if (hit) return hit;
+    if (hit) {
+      log('stream played in the embed');
+      return hit;
+    }
+    log('embed stayed silent (' + describeMedia(bridge.seenMedia()) + '); back to the wrapper page');
     // The embed would not start on its own: go back to the page that wraps it.
     await bridge.load(pageUrl);
-    if (!(await waitForRender(8000))) return null;
+    if (!(await waitForRender(8000))) {
+      log('wrapper page did not come back: ' + pageUrl);
+      return null;
+    }
   }
   // Some pages only mount the player once their Play control is used. This comes last because a
   // click can also navigate away from the episode that was chosen.
@@ -719,7 +773,10 @@ async function captureStream(pageUrl: string): Promise<MediaHit | null> {
   } catch {
     // No play control on this page.
   }
-  return bridge.waitForMedia(8000);
+  const last = await bridge.waitForMedia(8000);
+  if (last) log('stream played after using the play control');
+  else log('no stream anywhere: ' + describeMedia(bridge.seenMedia()));
+  return last;
 }
 
 export async function loadFmhyItemOnDevice(id: string): Promise<VideoItem> {

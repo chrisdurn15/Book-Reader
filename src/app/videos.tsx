@@ -146,7 +146,11 @@ export default function VideosScreen() {
   const probeSeq = useRef(0);
   const probeWaiters = useRef(new Map<string, (state: PlayerProbe | null) => void>());
 
-  useEventListener(player, 'statusChange', ({ status }) => {
+  useEventListener(player, 'statusChange', ({ status, error }) => {
+    if (status === 'error') {
+      // The stream was captured, so a failure here is the CDN refusing the app's own player.
+      console.log('[player] error on ' + (nowPlaying?.uri ?? 'no track') + ': ' + (error?.message || 'no message'));
+    }
     if (status === 'readyToPlay' && wantPlay) {
       setWantPlay(false);
       player.play();
@@ -155,12 +159,19 @@ export default function VideosScreen() {
     // check). Drop the remembered URL so the next attempt reads a fresh one, and show the site's
     // own page meanwhile, since that is the only thing left that plays it.
     if (status === 'error' && nowPlaying?.needsStream && !webPage) {
+      console.log('[fmhy] falling back to the site page ' + nowPlaying.uri);
       forgetFmhyStream(nowPlaying.uri);
       setWantPlay(false);
       setResolving('');
       setWebState('loading');
       setWebPage(nowPlaying.uri);
     }
+  });
+
+  // A captured stream can be accepted by the player and then never run, because the CDN refuses the
+  // segments rather than the playlist. Say whether it actually started, not just whether it loaded.
+  useEventListener(player, 'playingChange', ({ isPlaying }) => {
+    if (isPlaying && nowPlaying?.needsStream) console.log('[fmhy] stream is playing');
   });
 
   useEffect(() => {
@@ -433,6 +444,7 @@ export default function VideosScreen() {
       setWebPage(null);
       setWebState('loading');
       setResolving(track.title);
+      console.log('[fmhy] playing ' + (track.title || track.uri) + ' from ' + track.uri);
       let stream: Awaited<ReturnType<typeof resolveFmhyStream>> = null;
       try {
         stream = await resolveFmhyStream(track.uri);
@@ -440,18 +452,25 @@ export default function VideosScreen() {
         stream = null;
       }
       // Closing the player while the page was being read cancels this attempt.
-      if (token !== playToken.current) return;
+      if (token !== playToken.current) {
+        console.log('[fmhy] playback was cancelled while reading the page');
+        return;
+      }
       setResolving('');
       if (stream) {
         setWantPlay(true);
         try {
+          console.log('[fmhy] handing ' + stream.url + ' to the player');
           await player.replaceAsync({ uri: stream.url, headers: stream.headers });
           if (token !== playToken.current) return;
           player.play();
           return;
-        } catch {
+        } catch (e) {
+          console.log('[fmhy] the player refused the stream: ' + (e instanceof Error ? e.message : String(e)));
           setWantPlay(false);
         }
+      } else {
+        console.log('[fmhy] no stream read; opening the site page instead');
       }
       // The site kept its stream to itself: its own page is then the only thing that plays.
       setWebState('loading');

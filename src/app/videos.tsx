@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
-import { FmhyWebViewHost, forgetFmhyStream, resolveFmhyStream } from '../services/videoSearch/fmhyWebView';
+import { FmhyWebViewHost, forgetFmhyStream, resolveFmhyStream, resolveFmhyStreamElsewhere } from '../services/videoSearch/fmhyWebView';
 import { type VideoSource } from '../services/videoSearch/fmhy';
 import {
   cancelDownload,
@@ -34,8 +34,18 @@ import {
 
 type Tab = VideoKind | 'saved';
 // `needsStream` marks a row whose URI is a frontside player page: the stream is read out of it in
-// the hidden browser first, and only then handed to the app's own player.
-type Track = { key: string; title: string; uri: string; needsStream?: boolean };
+// the hidden browser first, and only then handed to the app's own player. `show`/`season`/`episode`
+// say which episode this is, so the same one can be looked for on another site when this one has
+// nothing to play.
+type Track = {
+  key: string;
+  title: string;
+  uri: string;
+  needsStream?: boolean;
+  show?: string;
+  season?: number | null;
+  episode?: number | null;
+};
 const TABS: { key: Tab; label: string }[] = [
   { key: 'movies', label: 'Movies' },
   { key: 'tv', label: 'TV shows' },
@@ -470,9 +480,50 @@ export default function VideosScreen() {
           setWantPlay(false);
         }
       } else {
-        console.log('[fmhy] no stream read; opening the site page instead');
+        // This site has no working source for the episode. Its own page is then just as empty, so
+        // the in-app browser cannot help: the same episode on another site is what can.
+        console.log('[fmhy] no stream on this site; looking for the same episode elsewhere');
+        setResolving('Nothing here — trying another site…');
+        const alt = await resolveFmhyStreamElsewhere(
+          track.uri,
+          {
+            title: track.show ?? item?.title ?? '',
+            season: track.season ?? null,
+            episode: track.episode ?? null,
+          },
+          // The shared browser is one browser: a person who taps another episode, or Stop, must not
+          // wait behind this hunt.
+          () => token !== playToken.current,
+        ).catch(() => null);
+        if (token !== playToken.current) return;
+        setResolving('');
+        if (alt) {
+          console.log('[fmhy] playing it from ' + alt.site + ': ' + alt.stream.url);
+          setWantPlay(true);
+          try {
+            await player.replaceAsync({ uri: alt.stream.url, headers: alt.stream.headers });
+            if (token !== playToken.current) return;
+            player.play();
+            return;
+          } catch (e) {
+            console.log('[fmhy] the player refused that stream too: ' + (e instanceof Error ? e.message : String(e)));
+            setWantPlay(false);
+          }
+        }
+        // Nothing anywhere plays it. Opening the site's own page would show the same emptiness, so
+        // say so and leave the choice to the person instead of taking the screen.
+        console.log('[fmhy] nothing is serving ' + track.uri);
+        Alert.alert(
+          'No source is playing this episode',
+          'The sites that list it cannot play it right now. Opening the site is the only thing left, and it may show the same thing.',
+          [
+            { text: 'Close', style: 'cancel', onPress: () => stopPlaying() },
+            { text: 'Open the site', onPress: () => { setWebState('loading'); setWebPage(track.uri); } },
+          ],
+        );
+        return;
       }
-      // The site kept its stream to itself: its own page is then the only thing that plays.
+      // The stream was read but the player refused it: its own page is then the only thing that plays.
       setWebState('loading');
       setWebPage(track.uri);
       return;
@@ -507,6 +558,9 @@ export default function VideosScreen() {
         title: [epLabel(e.season, e.episode), e.title].filter(Boolean).join(' · '),
         uri: local ? savedUri(local) : e.url,
         needsStream: !local && e.needsStream,
+        show: item.title,
+        season: e.season,
+        episode: e.episode,
       };
     });
     void play(tracks, Math.max(0, tracks.findIndex((t) => t.key === ep.key)));

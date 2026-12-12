@@ -138,9 +138,18 @@ export function seasonEpisode(url: string): { season: number | null; episode: nu
 }
 
 // Detail pages usually autoplay a trailer in a YouTube/Vimeo iframe above the real player. It is a
-// playable URL, so it would otherwise be offered first, and it is never the film.
+// playable URL, so it would otherwise be offered first, and it is never the film. A frontside hosts
+// its own trailers just as often ("/api/imdb-trailer-media/tt0094535.mp4"), and those matter more:
+// they are ordinary media files, so nothing else distinguishes them from the episode.
 export function isTrailerUrl(url: string): boolean {
-  return /^https?:\/\/(?:[a-z0-9-]+\.)*(?:youtube\.com|youtu\.be|vimeo\.com)\//i.test(url);
+  if (/^https?:\/\/(?:[a-z0-9-]+\.)*(?:youtube\.com|youtu\.be|vimeo\.com)\//i.test(url)) return true;
+  return /[/_.-]trailers?(?:[/_.-]|$)|imdb-video\.media-imdb\.com/i.test(url);
+}
+
+// The TMDB-backed frontsides address a show by its TMDB id, which is the same number in every one of
+// them: an episode one site cannot serve can be looked for on another without searching at all.
+export function showUrlsForId(fs: Frontside, id: string): string[] {
+  return [`https://${fs.domain}/tv/${id}`, `https://${fs.domain}/series/${id}`];
 }
 
 // Search URLs differ per frontside and have changed over time, so try the configured pattern first

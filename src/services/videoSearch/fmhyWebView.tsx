@@ -28,6 +28,7 @@ import {
   seasonEpisode,
   showEpisodesExpression,
   showIdFromUrl,
+  showUrlsForId,
   slugId,
   titleMatches,
   typeSearchExpression,
@@ -43,6 +44,8 @@ import { getFrontsides } from './fmhySources';
 const DEVICE_FRONTSIDES = 3;
 // Upper bound on detail pages opened per search, so a slow site cannot hold the UI hostage.
 const MAX_DETAIL_PAGES = 3;
+// How many other sites an episode is looked for on after its own player had nothing to give.
+const ALTERNATIVE_SITES = 3;
 
 type Pending<T> = {
   resolve: (value: T) => void;
@@ -146,9 +149,13 @@ class FmhyBridge {
     return this.media;
   }
 
-  /** The best stream URL captured so far: a playlist if one was seen, otherwise a plain file. */
+  /**
+   * The best stream URL captured so far: a playlist if one was seen, otherwise a plain file. A
+   * trailer is never the stream: these pages autoplay one, and it is an ordinary media file.
+   */
   bestMedia(): MediaHit | null {
-    return this.media.find((m) => m.hls) ?? this.media.find((m) => /\.mp4/i.test(m.url)) ?? this.media[0] ?? null;
+    const real = this.media.filter((m) => !isTrailerUrl(m.url));
+    return real.find((m) => m.hls) ?? real.find((m) => /\.mp4/i.test(m.url)) ?? real[0] ?? null;
   }
 
   /** Waits for a player to fetch its stream, which is the only moment the real URL is visible. */
@@ -734,6 +741,10 @@ export async function searchFmhyOnDevice(
 // Streams already read out of a page, so replaying an episode does not load the site again.
 const resolvedStreams = new Map<string, ResolvedStream>();
 
+// The player each page offered, remembered when it had nothing to give. Two frontsides that share a
+// player share its backends, so the second is not worth opening: it answers exactly like the first.
+const triedPlayers = new Map<string, string[]>();
+
 /** Drops a remembered stream, so the next play reads a fresh one. */
 export function forgetFmhyStream(pageUrl: string): void {
   resolvedStreams.delete(pageUrl);
@@ -781,11 +792,90 @@ export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream
 }
 
 /**
+ * The same episode from a different frontside. When a site's player says it has no working sources,
+ * that episode does not exist on that site at all — and its own page, which is the in-app browser
+ * fallback, is just as empty. The only useful move is another site.
+ *
+ * Nothing is searched: these frontsides address a show by its TMDB id, so the show is opened there
+ * directly. A site whose player is the one that just failed is skipped before its embed is opened,
+ * because a shared player means shared backends and the same answer.
+ */
+export type AlternativeStream = { stream: ResolvedStream; pageUrl: string; site: string };
+
+export async function resolveFmhyStreamElsewhere(
+  failedPageUrl: string,
+  want: { title: string; season: number | null; episode: number | null },
+  stopped?: () => boolean,
+): Promise<AlternativeStream | null> {
+  const id = showIdFromUrl(failedPageUrl);
+  if (!id) {
+    log('no show id in ' + failedPageUrl + ', nothing else to try');
+    return null;
+  }
+  if (!bridge.isMounted()) return null;
+  const avoid = triedPlayers.get(failedPageUrl) ?? [];
+  const frontsides = await getFrontsides();
+  const here = hostOf(failedPageUrl);
+  const candidates = frontsides.filter((fs) => !sameSiteHost(fs.domain, here)).slice(0, ALTERNATIVE_SITES);
+  if (candidates.length === 0) return null;
+
+  return bridge.run(async () => {
+    // A person is waiting, so the whole hunt is bounded; the page they asked for already failed.
+    const deadline = Date.now() + 40000;
+    log('looking for show ' + id + ' on ' + candidates.map((c) => c.domain).join(', '));
+    for (const fs of candidates) {
+      if (Date.now() > deadline || stopped?.()) {
+        if (stopped?.()) log('the person moved on; abandoning the search for another site');
+        else log('out of time looking for another site');
+        break;
+      }
+      for (const url of showUrlsForId(fs, id)) {
+        if (Date.now() > deadline || stopped?.()) break;
+        try {
+          // A site that does not have this show is not worth more than a few seconds of the wait.
+          await bridge.load(url, 12000);
+          if (!(await waitForRender(6000))) continue;
+          const detail = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000).catch(() => null);
+          if (!detail) continue;
+          if (want.title && !titleMatches(titleOf(detail, ''), want.title)) continue;
+          const episodes = (Array.isArray(detail.episodes) ? detail.episodes : []).filter((e) => e.url);
+          const match =
+            want.season != null && want.episode != null
+              ? episodes.find((e) => {
+                  const se = seasonEpisode(e.url);
+                  return se.season === want.season && se.episode === want.episode;
+                })
+              : null;
+          if (!match) continue;
+          log(fs.domain + ' has it at ' + match.url);
+          const hit = await captureStream(match.url, avoid);
+          if (!hit) continue;
+          const stream: ResolvedStream = {
+            url: hit.url,
+            headers: hit.page ? { Referer: originOf(hit.page) } : undefined,
+          };
+          // Remembered under both pages, so replaying this episode goes straight to the site that
+          // can play it instead of failing over again on the original one.
+          resolvedStreams.set(match.url, stream);
+          resolvedStreams.set(failedPageUrl, stream);
+          log(fs.domain + ' played it: ' + stream.url);
+          return { stream, pageUrl: match.url, site: fs.domain };
+        } catch (e) {
+          log(fs.domain + ' could not be tried: ' + messageOf(e));
+        }
+      }
+    }
+    log('no other site has show ' + id);
+    return null;
+  });
+}
+
+/**
  * The stream is only ever visible as a request, and a request is only visible from the frame that
  * makes it. These players sit in a cross-origin iframe, and React Native WebView gives its message
  * bridge to the main frame only — so the reliable move is to open that iframe as the page itself.
  */
-async function captureStream(pageUrl: string): Promise<MediaHit | null> {
+async function captureStream(pageUrl: string, avoidHosts: string[] = []): Promise<MediaHit | null> {
   log('opening ' + pageUrl);
   await bridge.load(pageUrl);
   if (!(await waitForRender(12000))) {
@@ -803,6 +893,14 @@ async function captureStream(pageUrl: string): Promise<MediaHit | null> {
   const detail = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000).catch(() => null);
   const offered = (detail?.urls ?? []).filter((u) => u !== pageUrl && !isMediaFile(u));
   const frame = offered.find((u) => !isTrailerUrl(u));
+  if (frame) {
+    // Remembered so a second site sharing this player is not tried: same player, same backends.
+    triedPlayers.set(pageUrl, [hostOf(frame)]);
+    if (avoidHosts.some((a) => sameSiteHost(hostOf(frame), a))) {
+      log('it offers ' + frame + ', a player that just had nothing; not opening it');
+      return null;
+    }
+  }
   log(
     'no stream in the page; it offers ' +
       (offered.length > 0 ? offered.join(' ') : 'no player embed') +

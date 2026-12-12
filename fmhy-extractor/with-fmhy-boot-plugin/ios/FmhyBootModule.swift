@@ -1,16 +1,17 @@
 import ExpoModulesCore
 
-/// iOS native module that registers `FMHYBoot` and signals the JS app once the
-/// standalone fmhy-extractor background server is healthy.
+/// iOS native module that registers `fmhy-extractor-launcher` and signals the JS app once the
+/// standalone fmhy-extractor background server is healthy. The module ID must match what the JS
+/// app resolves via requireOptionalNativeModule('fmhy-extractor-launcher').
 public final class FmhyBootModule: Module {
   public func definition() -> ModuleDefinition {
-    Name("FMHYBoot")
+    Name("fmhy-extractor-launcher")
   }
 
-  /// Registers `FMHYBoot` and kicks off the spawn + health poll.
+  /// Registers `fmhy-extractor-launcher` and kicks off the spawn + health poll.
   public func register(with registrar: ModuleRegistry) {
-    if !registrar.hasModule("FMHYBoot") {
-      registrar.register(FmhyBootModule.self, withModuleID: "FMHYBoot")
+    if !registrar.hasModule("fmhy-extractor-launcher") {
+      registrar.register(FmhyBootModule.self, withModuleID: "fmhy-extractor-launcher")
     }
 
     FmhyBootController().register()

@@ -458,6 +458,7 @@ export async function searchFmhyOnDevice(
         await bridge.load(`https://${fs.domain}/`);
         // Best effort: a page that never settles may still have a usable search box.
         await waitForRender(8000);
+        await passChallengeIfNeeded();
         let typed = await bridge.evalInPage<boolean>(typeSearchExpression(q), 4000);
         if (!typed) {
           // Search box hidden behind a magnifier button: open it and try once more.
@@ -487,6 +488,7 @@ export async function searchFmhyOnDevice(
           try {
             await bridge.load(url);
             if (!(await waitForRender())) continue;
+            await passChallengeIfNeeded();
             const hits = await readCards(q, 8000);
             tried.push(fs.name + ' url: ' + hits.length + ' match');
             if (hits.length > 0) {

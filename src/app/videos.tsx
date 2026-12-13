@@ -978,8 +978,8 @@ export default function VideosScreen() {
   const playerBlock = nowPlaying && !webPage && !resolving && (
     <View style={{ backgroundColor: '#000' }}>
       <VideoView player={player} style={styles.video} fullscreenOptions={{ enable: true }} contentFit="contain" />
-      {/* What is playing on the left with the autoplay switch under it, and Close alone in the top right:
-          the one thing you reach for to get out sits in the corner where it is found without reading. */}
+      {/* Row one: what is playing, with its own autoplay switch underneath. Close is in the screen header, not
+          here - the way out of the video belongs beside the way out of the screen. */}
       <View style={[styles.nowRow, { backgroundColor: vt.surface, alignItems: 'flex-start' }]}>
         <View style={{ flex: 1 }}>
           <Text numberOfLines={1} style={{ color: vt.text, fontWeight: '600' }}>
@@ -992,16 +992,19 @@ export default function VideosScreen() {
             </View>
           )}
         </View>
-        <Pressable onPress={stopPlaying} hitSlop={12} accessibilityRole="button" accessibilityLabel="Close player">
-          <Text style={{ color: vt.text, fontWeight: '700', fontSize: 15 }}>✕</Text>
-        </Pressable>
       </View>
-      {/* The room's right-hand column: invite someone, and what follows this episode underneath it. */}
+      {/* Row two: invite someone, and what follows this episode underneath that. */}
       <View style={[styles.nowRow, { backgroundColor: vt.surface, paddingTop: 0, alignItems: 'flex-start' }]}>
         <View style={{ flex: 1 }} />
         <View style={{ alignItems: 'flex-end' }}>
-          <Pressable onPress={startParty} hitSlop={8} accessibilityRole="button" accessibilityLabel="Watch together">
-            <Text style={{ color: vt.accent, fontWeight: '700', fontSize: 14 }}>Watch together</Text>
+          <Pressable
+            onPress={startParty}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Watch together"
+            style={[styles.partyButton, { backgroundColor: vt.accent + '1F', borderColor: vt.accent + '55' }]}
+          >
+            <Text style={{ color: vt.accent, fontWeight: '700', fontSize: 13 }}>Watch together</Text>
           </Pressable>
           {many && (
             <Text numberOfLines={1} style={{ color: vt.muted, fontSize: 12, marginTop: 4 }}>
@@ -1464,7 +1467,21 @@ export default function VideosScreen() {
           <HomeButton color={vt.text} />
         )}
         <Text style={{ color: vt.text, fontSize: 18, fontWeight: '700' }}>Movies & TV</Text>
-        <View style={{ width: 60 }} />
+        {/* Close lives up here while something is playing: the way out of the video belongs with the way out
+            of the screen, not in a row of controls over the picture. */}
+        {nowPlaying ? (
+          <Pressable
+            onPress={stopPlaying}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel="Close player"
+            style={{ width: 32, alignItems: 'flex-end', justifyContent: 'center' }}
+          >
+            <Text style={{ color: vt.text, fontWeight: '700', fontSize: 17 }}>✕</Text>
+          </Pressable>
+        ) : (
+          <View style={{ width: 32 }} />
+        )}
       </View>
 
       {playerBlock}
@@ -1711,6 +1728,8 @@ const styles = StyleSheet.create({
   rowTrack: { height: 3, borderRadius: 2, marginTop: 7, overflow: 'hidden' },
   rowFill: { height: 3, borderRadius: 2 },
   // The mode switch: big enough to hit, and labelled so it never reads as a refresh.
+  // Barely there, but enough to read as a control rather than as a line of coloured text.
+  partyButton: { paddingVertical: 6, paddingHorizontal: 12, borderRadius: 999, borderWidth: 1 },
   modePill: { flexDirection: 'row', alignItems: 'center', paddingVertical: 7, paddingHorizontal: 12, borderRadius: 999, borderWidth: 1 },
   seeAll: { aspectRatio: 2 / 3, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   // The fade that keeps a title legible over any poster, and the box it sits in.

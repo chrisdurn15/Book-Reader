@@ -28,10 +28,14 @@ export type Provider = {
   note?: string;
 };
 
-/** The registry. A new provider is one entry, once its protocol is known. */
+/**
+ * The registry. A new provider is one entry, once its protocol is known. Priority follows measured
+ * delivery, not protocol elegance: the sweep found VixSrc answering with bytes from a network where
+ * VidLink's CDN refuses every request, so VixSrc runs first and VidLink follows.
+ */
 export const PROVIDERS: Provider[] = [
-  { id: 'vidlink', kind: 'resolver', priority: 10, enabled: true, resolve: resolveVidLink },
-  { id: 'vixsrc', kind: 'resolver', priority: 20, enabled: true, resolve: resolveVixSrc },
+  { id: 'vixsrc', kind: 'resolver', priority: 10, enabled: true, resolve: resolveVixSrc },
+  { id: 'vidlink', kind: 'resolver', priority: 20, enabled: true, resolve: resolveVidLink },
   {
     id: 'movy',
     kind: 'resolver',
@@ -86,6 +90,43 @@ export function orderedProviders(): Provider[] {
     PROVIDERS.filter((p) => p.enabled),
     healthOf,
   );
+}
+
+/**
+ * Sweep the registry against two fixtures — a film and an episode — so the health records reflect this
+ * device's network rather than a hope. Runs once per launch (four resolves, a few hundred ms) and never
+ * blocks playback: it only updates the ordering for next time.
+ *
+ * A provider that resolves but whose CDN the player cannot reach counts as answering: the refusal is
+ * evidence about the network, not about the provider, which is the whole point of the `ok-no-bytes`
+ * class in SOURCE-ROTATION.md.
+ */
+export async function sweepProviders(): Promise<{ id: string; ok: boolean; ms: number; durationSec: number | null }[]> {
+  const fixtures = [
+    { season: null as number | null, episode: null as number | null },
+    { season: 1 as number | null, episode: 6 as number | null },
+  ];
+  const out: { id: string; ok: boolean; ms: number; durationSec: number | null }[] = [];
+  for (const provider of PROVIDERS.filter((p) => p.enabled)) {
+    for (const fixture of fixtures) {
+      const started = Date.now();
+      try {
+        const answer = await provider.resolve('326', fixture.season, fixture.episode);
+        const ms = Date.now() - started;
+        const advert = answer?.durationSeconds != null && answer.durationSeconds < 300;
+        if (answer && !advert) {
+          noteProviderSuccess(provider.id, ms);
+        } else {
+          noteProviderFailure(provider.id, 'transient', 'sweep:' + JSON.stringify(fixture));
+        }
+        out.push({ id: provider.id, ok: !!answer && !advert, ms, durationSec: answer?.durationSeconds ?? null });
+      } catch (e) {
+        noteProviderFailure(provider.id, classifyFailure(e instanceof Error ? e.message : String(e)), 'sweep');
+        out.push({ id: provider.id, ok: false, ms: Date.now() - started, durationSec: null });
+      }
+    }
+  }
+  return out;
 }
 
 /**

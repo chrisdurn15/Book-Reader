@@ -7,7 +7,7 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
 import { FmhyWebViewHost, avoidStreamHost, forgetFmhyStream, resolveFmhyStream, resolveFmhyStreamElsewhere } from '../services/videoSearch/fmhyWebView';
-import { noteProviderMessage } from '../services/videoSearch/sources';
+import { noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
 import { type VideoSource } from '../services/videoSearch/fmhy';
 import {
   cancelDownload,
@@ -231,6 +231,14 @@ export default function VideosScreen() {
   useEffect(() => {
     let alive = true;
     loadVideoPrefs().then((p) => alive && setAutoplay(p.autoplay));
+    // Sweep the provider registry once per launch, in the background: two fixtures per provider, a few
+    // hundred milliseconds, and it only affects the order the next attempt tries them in.
+    void sweepProviders()
+      .then((results) => {
+        if (!alive) return;
+        console.log('[sources] sweep: ' + results.map((r) => r.id + '=' + (r.ok ? 'ok' : 'no')).join(', '));
+      })
+      .catch(() => {});
     return () => {
       alive = false;
     };

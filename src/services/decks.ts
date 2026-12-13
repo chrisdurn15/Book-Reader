@@ -147,7 +147,44 @@ const GENRE_DECKS: DeckDef[] = [
   { id: 'tmdb-genre-animation', label: 'Animation', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: genreDeck(16, 'movie') },
 ];
 
-POOL.push(...GENRE_DECKS);
+/**
+ * A service shelf: what is popular on one streaming service, for one region (TITLE-CARDS.md §3b).
+ *
+ * The TMDB route is used rather than JustWatch's, and the reason is in CARD-TO-PLAYBACK.md §1: a TMDB
+ * discover card *carries the TMDB id*, which is exactly the key the resolvers speak, so tapping a card is
+ * one free join from an episode list. A JustWatch card carries only its own node id, so it would need a
+ * title+year lookup first — and that lookup is the one place a remake can be matched by mistake.
+ *
+ * `watch_region` is explicit because neither API infers it from the IP reliably; US until the device
+ * locale is read.
+ */
+const WATCH_REGION = 'US';
+
+function serviceDeck(providerId: number, kind: 'movie' | 'show', sort = 'popularity.desc'): () => Promise<DeckItem[]> {
+  const path =
+    'discover/' +
+    (kind === 'show' ? 'tv' : 'movie') +
+    '?with_watch_providers=' +
+    providerId +
+    '&watch_region=' +
+    WATCH_REGION +
+    '&sort_by=' +
+    sort +
+    '&language=en&vote_count.gte=20';
+  return tmdbDeck(path, kind === 'show' ? 'show' : 'movie');
+}
+
+// Provider ids from TMDB's own list (TITLE-CARDS.md §3a): Netflix 8, Prime Video 9, Hulu 15, Disney+ 337,
+// Apple TV+ 350, Max 1899. Ids are data, not magic numbers: a retired one returns an empty shelf, which is
+// the same signal SOURCE-ROTATION.md uses for a retired mirror.
+const SERVICE_DECKS: DeckDef[] = [
+  { id: 'tmdb-on-netflix', label: 'Popular on Netflix', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: serviceDeck(8, 'show') },
+  { id: 'tmdb-on-prime', label: 'Popular on Prime Video', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: serviceDeck(9, 'show') },
+  { id: 'tmdb-on-disney', label: 'Popular on Disney+', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: serviceDeck(337, 'show') },
+  { id: 'tmdb-on-apple', label: 'Popular on Apple TV+', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: serviceDeck(350, 'show') },
+];
+
+POOL.push(...SERVICE_DECKS);
 
 const cache = new Map<string, { at: number; items: DeckItem[] }>();
 
@@ -206,21 +243,23 @@ async function loadShelf(ids: string[], kind: 'show' | 'film', exclude: string[]
 }
 
 /**
- * The home screen's shelves: twenty shows, twenty films, then one per genre. They are loaded together and
- * returned in order, so the first shelf appears as soon as it is ready rather than waiting for the last.
+ * The home screen's shelves, in the order they are shown: four service shelves first, because "what is
+ * popular on Netflix" is the question a shelf answers best, then by kind, then by genre. They load
+ * together and are returned in order, so the first rail appears as soon as it is ready.
  */
 export async function openDecks(exclude: string[] = []): Promise<Deck[]> {
-  const [shows, films, ...genres] = await Promise.all([
+  const [shows, films, ...rest] = await Promise.all([
     loadShelf(SHOW_IDS, 'show', exclude),
     loadShelf(FILM_IDS, 'film', exclude),
-    ...GENRE_DECKS.map(async (def) => load(def)),
+    ...SERVICE_DECKS.map((def) => load(def)),
+    ...GENRE_DECKS.map((def) => load(def)),
   ]);
-  return [shows, films, ...genres].filter((d): d is Deck => !!d);
+  return [shows, films, ...rest].filter((d): d is Deck => !!d);
 }
 
 /**
- * ⟳ on one shelf. The kind shelves cycle through their variants; a genre shelf refetches itself, because
- * there is nothing of the same genre to cycle to and swapping the genre would make the label a lie.
+ * ⟳ on one shelf. The kind shelves cycle through their variants; a service or genre shelf refetches itself,
+ * because swapping to another service would make its label a lie.
  */
 export async function shuffleShelf(current: string): Promise<Deck | null> {
   const kind: 'show' | 'film' | null = SHOW_IDS.includes(current)

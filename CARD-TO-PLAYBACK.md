@@ -1,5 +1,17 @@
 # From a poster card to a playing video
 
+> **Status: the free join is implemented; the JustWatch join is not.** Every shelf card is a TMDB discover
+> card, so it already carries the TMDB id the resolvers take — tapping a card opens the episode list with
+> **zero** resolve calls, which is §6's rule ("the resolver is a tap action, never a shelf action") held by
+> construction rather than by discipline.
+>
+> §5's honesty rule is in the UI: a shelf may say *Popular on Netflix* — that is a claim about ranking data
+> and it is true — while the action says **Play**, never "Watch on Netflix". The providers we actually have
+> are named on the item screen.
+>
+> Not needed yet: the JustWatch title+year join (§3), which only becomes necessary if a non-TMDB card source
+> is added. §6's 429 backoff and the cached fact-not-URL rule are already in `sources-policy.ts`.
+
 Answer: **yes, and it is two joins, both verified end to end.** One is free (the card already carries the
 key), one costs a lookup (the card carries someone else's id). Nothing implemented — this is the wiring.
 

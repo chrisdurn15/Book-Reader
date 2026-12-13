@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Image, Modal, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useEventListener } from 'expo';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
@@ -86,6 +86,10 @@ function hostOfUrl(url: string): string {
   const m = url.match(/^https?:\/\/([^/?#]+)/i);
   return m ? m[1].toLowerCase().replace(/^www\./, '') : '';
 }
+
+// A rail card: five fit across a phone and the fifth is clipped by the edge, which is what makes a rail read
+// as swipable without an arrow or a hint.
+const RAIL_CARD_WIDTH = 132;
 
 function epLabel(season: number | null, episode: number | null): string {
   if (season != null && episode != null) return 'S' + season + ' E' + episode;
@@ -777,13 +781,13 @@ export default function VideosScreen() {
     return out;
   }, [item]);
 
-  // The deck: posters with the title *on* the artwork, a score pill and the kind, which is what makes a
-  // shelf read as streaming rather than as a list of links. The fade is eight stacked bands: there is no
-  // gradient library installed, and at these opacities the step is invisible.
+  // A rail card: the title *on* the artwork, a score pill and the kind, which is what makes a shelf read as
+  // streaming rather than as a list of links. The fade is eight stacked bands: no gradient library is
+  // installed, and at 5.5% per band the step is invisible.
   function deckCard(entry: DeckItem) {
     const meta = [entry.year, entry.kind === 'movie' ? 'Film' : entry.kind === 'show' ? 'Show' : ''].filter(Boolean).join(' · ');
     return (
-      <Pressable key={entry.id} onPress={() => void openItem(entry.id)} style={{ width: '48%', marginBottom: 18 }}>
+      <Pressable onPress={() => void openItem(entry.id)} style={{ width: RAIL_CARD_WIDTH, marginRight: 12 }}>
         <View style={[styles.deckArt, { backgroundColor: vt.surface, borderColor: vt.hairline }]}>
           {entry.poster ? (
             <Image source={{ uri: entry.poster }} style={{ width: '100%', height: '100%' }} />
@@ -816,53 +820,71 @@ export default function VideosScreen() {
 
   function deckBlock() {
     if (deckLoading) {
+      // Two rails of skeletons: the shape of what is coming, not a spinner over the whole screen.
       return (
-        <View style={{ paddingHorizontal: 18 }}>
-          <View style={[styles.deckArt, { backgroundColor: vt.surface, height: 16, width: 140 }]} />
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 14 }}>
-            {Array.from({ length: 6 }).map((_, i) => (
-              <View key={i} style={[styles.deckArt, { backgroundColor: vt.surface, width: '48%', marginBottom: 16 }]} />
-            ))}
-          </View>
+        <View>
+          {[0, 1].map((row) => (
+            <View key={row} style={{ marginBottom: 18 }}>
+              <View style={{ paddingHorizontal: 18, marginBottom: 10 }}>
+                <View style={[styles.railSkeleton, { backgroundColor: vt.surface, width: 148, height: 12 }]} />
+              </View>
+              <View style={{ flexDirection: 'row', paddingHorizontal: 18 }}>
+                {[0, 1, 2, 3].map((i) => (
+                  <View
+                    key={i}
+                    style={[styles.railSkeleton, { backgroundColor: vt.surface, width: RAIL_CARD_WIDTH, marginRight: 12 }]}
+                  />
+                ))}
+              </View>
+            </View>
+          ))}
         </View>
       );
     }
     if (decks.length === 0) {
       return (
         <Text style={{ color: vt.muted, textAlign: 'center', padding: 32 }}>
-          Couldn&apos;t load anything right now — pull down to try again.
+          Couldn&apos;t load anything right now — tap ⟳ or reopen the screen.
         </Text>
       );
     }
-    // Two shelves, one per kind: twenty shows, then twenty films. Each carries its own ⟳ so one can be
-    // changed without disturbing the other.
+    // One rail per shelf, each swiped sideways. A rail shows five posters and hints at the rest, where a
+    // grid of pairs showed four and pushed every other shelf below the fold.
     return (
-      <View>
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 12 }}>
         {decks.map((shelf) => (
-          <View key={shelf.id} style={{ paddingHorizontal: 18, marginBottom: 8 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-              <Text style={[styles.label, { color: vt.muted, flex: 1, paddingHorizontal: 0 }]} numberOfLines={1}>
+          <View key={shelf.id} style={{ marginBottom: 20 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, marginBottom: 10 }}>
+              <Text
+                numberOfLines={1}
+                style={[styles.label, { color: vt.muted, flex: 1, paddingHorizontal: 0, marginTop: 0, marginBottom: 0 }]}
+              >
                 {(shelf.label + ' · ' + shelf.source).toUpperCase()}
               </Text>
-              <Pressable
-                onPress={() => void shuffle(shelf)}
-                hitSlop={10}
-                accessibilityLabel="Show another list"
-              >
-                <Text style={{ color: vt.muted, fontSize: 20 }}>⟳</Text>
+              <Pressable onPress={() => void shuffle(shelf)} hitSlop={10} accessibilityLabel="Show another list">
+                <Text style={{ color: vt.muted, fontSize: 18 }}>⟳</Text>
               </Pressable>
             </View>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>
-              {shelf.items.map(deckCard)}
-            </View>
+            <FlatList
+              horizontal
+              data={shelf.items}
+              keyExtractor={(entry) => entry.id}
+              renderItem={({ item }) => deckCard(item)}
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ paddingHorizontal: 18 }}
+              // Only what is on screen is mounted: ten rails of twenty posters is otherwise 200 images at once.
+              initialNumToRender={5}
+              windowSize={5}
+              removeClippedSubviews
+            />
             {shelf.stale ? (
-              <Text style={{ color: vt.muted, fontSize: 12, textAlign: 'center', marginBottom: 8 }}>
+              <Text style={{ color: vt.muted, fontSize: 12, textAlign: 'center', marginTop: 6 }}>
                 Showing an older list.
               </Text>
             ) : null}
           </View>
         ))}
-      </View>
+      </ScrollView>
     );
   }
 
@@ -1260,6 +1282,7 @@ const styles = StyleSheet.create({
   thumb: { width: 88, height: 62, borderRadius: 6 },
   // A deck tile: 2:3 poster, two columns, so a 20-item deck is one screen-and-a-half of scrolling.
   deckArt: { width: '100%', aspectRatio: 2 / 3, borderRadius: 16, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  railSkeleton: { aspectRatio: 2 / 3, borderRadius: 16 },
   // The fade that keeps a title legible over any poster, and the box it sits in.
   deckFade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '52%' },
   deckTitleBox: { position: 'absolute', left: 10, right: 10, bottom: 10 },
@@ -1274,7 +1297,4 @@ const styles = StyleSheet.create({
   nowRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 10 },
   resolvingRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth },
   // Full-screen in-app browser for embed / provider pages.
-  webOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#000' },
-  webHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingTop: 8, paddingBottom: 10 },
-  webFrame: { flex: 1, backgroundColor: '#000' },
 });

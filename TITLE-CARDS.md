@@ -1,5 +1,20 @@
 # Title cards per streaming service: catalogue data only
 
+> **Status: §3b implemented, §2 deliberately not.** The Videos home now has four service shelves —
+> *Popular on Netflix / Prime Video / Disney+ / Apple TV+* — each a horizontal rail of twenty posters, built
+> from `GET /3/discover/{tv|movie}?with_watch_providers=<id>&watch_region=US&sort_by=popularity.desc`.
+> Verified live: 10 shelves, 20 items each, and NCIS appears under both Netflix and Disney+, which §6 says is
+> information rather than a bug.
+>
+> **JustWatch was skipped on purpose**, and the reason is in `CARD-TO-PLAYBACK.md` §1: a TMDB discover card
+> carries the **TMDB id**, which is exactly the key the resolvers speak, so tapping one is a free join to an
+> episode list. A JustWatch card carries a node id (`ts287292`) and would need a title+year lookup first —
+> and §8.2 names that lookup as the one place a remake can be matched by mistake. The ranking JustWatch
+> offers is nicer; the free join is worth more.
+>
+> Also not built: per-title "where to watch" (§3c), TMDB provider logos for shelf headers (§3a), and the
+> JustWatch attribution line. `watch_region` is fixed to US until the device locale is read.
+
 Yes — two keyless APIs answer this, and they answer *different* questions. Nothing here fetches video;
 it is all metadata (title, year, poster, score, genres). Nothing was implemented: this is the recipe file.
 

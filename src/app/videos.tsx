@@ -415,8 +415,21 @@ export default function VideosScreen() {
       // Archive instead is what made every search look like an Internet Archive search.
       const order: VideoSource[] =
         source === 'fmhy' ? [] : (['archive', 'commons'] as VideoSource[]).filter((s) => s !== source);
-      // One search covers films and shows: each result carries its own `kind` for the label.
-      let r = await searchVideos(q, 'movies', nextPage, mode, source);
+      // One search covers films and shows: each result carries its own `kind` for the label. A source
+      // that answers a site at a time also reports partial results, so the first card appears while the
+      // remaining sites are still being searched.
+      let r = await searchVideos(
+        q,
+        'movies',
+        nextPage,
+        mode,
+        source,
+        nextPage === 1
+          ? (partial) => {
+              if (id === searchId.current) setResults(partial);
+            }
+          : undefined,
+      );
       for (const s of order) {
         if (r.results.length > 0) break;
         r = await searchVideos(q, 'movies', nextPage, mode, s);

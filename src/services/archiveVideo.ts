@@ -113,10 +113,12 @@ export async function searchVideos(
   page = 1,
   // Which query later pages continue: the title search, or the all-text search it fell back to.
   mode: SearchMode = 'title',
-  source: VideoSource = 'archive'
+  source: VideoSource = 'archive',
+  // For sources that answer a site at a time: results so far, so the list can fill in as it goes.
+  onPartial?: (results: VideoResult[]) => void
 ): Promise<{ results: VideoResult[]; total: number; info: string; mode: SearchMode }> {
   if (source === 'fmhy') {
-    const r = await searchFmhy(query, PAGE_SIZE);
+    const r = await searchFmhy(query, PAGE_SIZE, undefined, onPartial);
     return {
       total: r.total,
       results: r.results,

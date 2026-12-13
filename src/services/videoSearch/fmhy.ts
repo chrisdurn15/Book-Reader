@@ -62,6 +62,9 @@ export async function searchFmhy(
   query: string,
   limit = 5,
   signal?: AbortSignal,
+  // Called with the results so far as each site answers, so the screen can show the first card while
+  // the remaining sites are still being searched.
+  onPartial?: (results: VideoResult[]) => void,
 ): Promise<{ results: VideoResult[]; total: number; info: string }> {
   if (!query.trim()) return { results: [], total: 0, info: '' };
   if (HAS_REMOTE_EXTRACTOR) {
@@ -71,7 +74,7 @@ export async function searchFmhy(
       // Remote is down or unreachable: the on-device browser is the fallback, not an error state.
     }
   }
-  return searchFmhyOnDevice(query, limit, signal);
+  return searchFmhyOnDevice(query, limit, signal, onPartial);
 }
 
 async function searchFmhyRemote(

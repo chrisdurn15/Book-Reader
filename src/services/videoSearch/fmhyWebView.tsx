@@ -711,6 +711,8 @@ export async function searchFmhyOnDevice(
   query: string,
   limit = 5,
   signal?: AbortSignal,
+  // Results as they arrive, so a card can be shown while the other sites are still being searched.
+  onPartial?: (results: VideoResult[]) => void,
 ): Promise<{ results: VideoResult[]; total: number; info: string }> {
   const q = query.trim();
   if (!q) return { results: [], total: 0, info: '' };
@@ -748,15 +750,20 @@ export async function searchFmhyOnDevice(
     // How much each result actually covers, so the listing with the most episodes can be returned first
     // and remembered for this title.
     const coverage = new Map<string, { episodes: number; domain: string; poster: boolean }>();
-    // Whole-search budget: typing into a box plus three URL patterns per site can add up.
-    const deadline = Date.now() + 60000;
+    // Whole-search budget. It is generous on purpose: results are shown as each site answers, so this
+    // is the time until the *last* card appears, not the wait for the first one.
+    const deadline = Date.now() + 90000;
+    const sites = ordered.slice(0, DEVICE_FRONTSIDES);
 
-    for (const fs of ordered.slice(0, DEVICE_FRONTSIDES)) {
+    for (let index = 0; index < sites.length; index++) {
+      const fs = sites[index];
       if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
       if (Date.now() > deadline) break;
-      // One slow site must not consume the whole-search budget: every site gets its own slice, so a
-      // site whose search only works after JavaScript still leaves time for the next one.
-      const siteDeadline = Math.min(deadline, Date.now() + 22000);
+      // One slow site must not consume the whole-search budget, or the sites after it are never asked:
+      // each gets an even share of what is left, and never less than it needs to search and open a card.
+      const sitesLeft = Math.max(1, sites.length - index);
+      const share = Math.max(14000, Math.floor((deadline - Date.now()) / sitesLeft));
+      const siteDeadline = Math.min(deadline, Date.now() + share);
       const left = () => Math.max(2000, siteDeadline - Date.now());
 
       // What this site is, and how it (or a site it looks like) was searchable before. Typing in the
@@ -860,9 +867,14 @@ export async function searchFmhyOnDevice(
           () => {},
         );
       }
+      // One card per site: a site's own results can fill the detail budget by themselves (three
+      // "Red Dwarf" entries is normal), and then the sites after it are never asked at all.
+      let openedHere = 0;
       for (const card of cards) {
         if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
+        if (openedHere >= 1) break;
         if (Date.now() > deadline) break;
+        openedHere++;
         opened++;
         try {
           const detail = await openCard(fs, card);
@@ -890,6 +902,8 @@ export async function searchFmhyOnDevice(
             // Grouped by this in the list, because the same title on two sites does not play the same.
             source: fs.name || fs.domain,
           });
+          // Show it now rather than after the other sites have been asked.
+          onPartial?.(results.slice());
           // One good card from this site is enough; the next site may have more episodes, so the
           // search carries on and the listing with the most episodes is the one returned first.
           if (worthUsing(detail, !!poster)) {

@@ -978,39 +978,39 @@ export default function VideosScreen() {
   const playerBlock = nowPlaying && !webPage && !resolving && (
     <View style={{ backgroundColor: '#000' }}>
       <VideoView player={player} style={styles.video} fullscreenOptions={{ enable: true }} contentFit="contain" />
-      {/* Row one: what is playing, with its own autoplay switch underneath. Close is in the screen header, not
-          here - the way out of the video belongs beside the way out of the screen. */}
+      {/* Two rows, each a line of its own: the episode faces what comes next, and the autoplay switch faces the
+          invitation. Nothing is centred and nothing is stacked, so the eye reads across rather than down. */}
       <View style={[styles.nowRow, { backgroundColor: vt.surface, alignItems: 'flex-start' }]}>
         <View style={{ flex: 1 }}>
-          <Text numberOfLines={1} style={{ color: vt.text, fontWeight: '600' }}>
-            {nowPlaying.title}
-          </Text>
-          {many && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
-              <Text style={{ color: vt.muted, fontSize: 13, marginRight: 8 }}>Autoplay next</Text>
-              <Switch value={autoplay} onValueChange={toggleAutoplay} />
-            </View>
-          )}
-        </View>
-      </View>
-      {/* Row two: invite someone, and what follows this episode underneath that. */}
-      <View style={[styles.nowRow, { backgroundColor: vt.surface, paddingTop: 0, alignItems: 'flex-start' }]}>
-        <View style={{ flex: 1 }} />
-        <View style={{ alignItems: 'flex-end' }}>
-          <Pressable
-            onPress={startParty}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel="Watch together"
-            style={[styles.partyButton, { backgroundColor: vt.accent + '1F', borderColor: vt.accent + '55' }]}
-          >
-            <Text style={{ color: vt.accent, fontWeight: '700', fontSize: 13 }}>Watch together</Text>
-          </Pressable>
-          {many && (
-            <Text numberOfLines={1} style={{ color: vt.muted, fontSize: 12, marginTop: 4 }}>
-              {hasNext ? 'Next: ' + playlist.tracks[playlist.index + 1].title : 'Last episode'}
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <Text numberOfLines={1} style={{ flex: 1, color: vt.text, fontWeight: '600' }}>
+              {nowPlaying.title}
             </Text>
-          )}
+            {many && (
+              <Text numberOfLines={1} style={{ color: vt.muted, fontSize: 12, marginLeft: 12, maxWidth: '42%' }}>
+                {hasNext ? 'Next: ' + playlist.tracks[playlist.index + 1].title : 'Last episode'}
+              </Text>
+            )}
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
+            {many ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+                <Text style={{ color: vt.muted, fontSize: 13, marginRight: 8 }}>Autoplay next</Text>
+                <Switch value={autoplay} onValueChange={toggleAutoplay} />
+              </View>
+            ) : (
+              <View style={{ flex: 1 }} />
+            )}
+            <Pressable
+              onPress={startParty}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Watch together"
+              style={[styles.partyButton, { backgroundColor: vt.accent + '1F', borderColor: vt.accent + '55' }]}
+            >
+              <Text style={{ color: vt.accent, fontWeight: '700', fontSize: 13 }}>Watch together</Text>
+            </Pressable>
+          </View>
         </View>
       </View>
     </View>

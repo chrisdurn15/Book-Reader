@@ -59,8 +59,9 @@ const WANTS: { key: Want; label: string }[] = [
   { key: 'movie', label: 'Films' },
 ];
 const SOURCES: { key: VideoSource; label: string }[] = [
-  // The catalogue behind every frontside: keyless, no browser, cards with pictures and every season.
-  { key: 'moviebox', label: 'Catalogue' },
+  // TMDB through a keyless mirror: every hit carries a poster, a description and the id the resolvers
+  // take, so no site is searched and no browser is involved.
+  { key: 'moviebox', label: 'TMDB' },
   { key: 'fmhy', label: 'Frontsideo' },
   { key: 'archive', label: 'Internet Archive' },
   { key: 'commons', label: 'Commons' },

@@ -5,12 +5,10 @@ import { loadFmhyItem, searchFmhy, type VideoSource } from './videoSearch/fmhy';
 import {
   movieBoxDetail,
   movieBoxEpisodeUrl,
-  movieBoxResult,
   parseMovieBoxId,
-  searchMovieBox,
 } from './videoSearch/moviebox';
 import { titleMatches } from './videoSearch/fmhyScrapeScripts';
-import { findTmdbId } from './videoSearch/tmdb';
+import { findTmdbId, searchTmdbTitles, tmdbEpisodes, tmdbItem } from './videoSearch/tmdb';
 import { loadCommonsItem, searchCommons } from './videoSearch/commonswiki';
 
 export type VideoKind = 'movies' | 'tv';
@@ -135,17 +133,27 @@ export async function searchVideos(
   want: Want = 'any'
 ): Promise<{ results: VideoResult[]; total: number; info: string; mode: SearchMode }> {
   if (source === 'moviebox') {
-    // One POST to the catalogue behind every frontside: keyless, no browser, and every hit carries a
-    // poster, a description, a year, a rating and whether it is a film or a show.
-    const hits = await searchMovieBox(query);
+    // One keyless TMDB search: every hit carries a poster, a description, a year and the id the
+    // resolvers speak, so no site has to be searched and no browser is involved.
+    const hits = await searchTmdbTitles(query);
     const wanted = hits.filter((h) => (want === 'show' ? h.kind === 'show' : want === 'movie' ? h.kind === 'movie' : true));
-    const results = wanted.filter((h) => titleMatches(h.title, query)).map(movieBoxResult);
+    const results = wanted
+      .filter((h) => titleMatches(h.title, query))
+      .map((h) => ({
+        id: 'tmdb:' + h.id + ':' + h.kind,
+        title: h.title,
+        year: h.year,
+        runtime: '',
+        publicDomain: false,
+        thumb: h.poster,
+        kind: h.kind,
+        source: 'TMDB',
+      }));
     onPartial?.(results.slice());
     return {
       total: results.length,
       results,
-      info:
-        'Searched "' + query.trim() + '" in the catalogue: ' + results.length + ' of ' + hits.length + ' hit(s) match.',
+      info: 'Searched "' + query.trim() + '" in TMDB: ' + results.length + ' of ' + hits.length + ' hit(s) match.',
       mode: 'title',
     };
   }
@@ -285,7 +293,7 @@ export async function loadVideoItem(id: string, source: VideoSource = 'archive')
     if (!detail) throw new Error('The catalogue has no seasons for this title.');
     // The catalogue carries no TMDB id, and the resolvers that have a reachable CDN only speak TMDB. One
     // title lookup bridges it, and the id then travels in each episode URL so playback needs no context.
-    const tmdbId = await findTmdbId(detail.title || id, '', detail.seasons.length > 1 ? 'show' : 'movie').catch(
+    const tmdbId = await findTmdbId(detail.title || id, detail.seasons.length > 1 ? 'show' : 'movie').catch(
       () => '',
     );
     const episodes: Episode[] = [];
@@ -313,6 +321,56 @@ export async function loadVideoItem(id: string, source: VideoSource = 'archive')
       description: detail.description,
       publicDomain: false,
       thumb: detail.poster,
+      episodes,
+    };
+  }
+  // A TMDB title: the id is the join key the resolvers speak, and the season/episode list comes from
+  // TMDB itself, so the show screen is complete with no scraping and no second source.
+  if (id.startsWith('tmdb:')) {
+    const [, tmdbId, kind] = id.split(':');
+    const type = kind === 'movie' ? 'movie' : 'show';
+    const info = await tmdbItem(tmdbId, type);
+    const episodes: Episode[] = [];
+    if (type === 'show') {
+      const list = await tmdbEpisodes(tmdbId);
+      for (const ep of list) {
+        // The resolver reads the id and the episode straight out of this page URL, which is the shape
+        // every provider already speaks.
+        episodes.push({
+          key: 'tmdb:' + tmdbId + ':' + ep.season + ':' + ep.episode,
+          itemId: id,
+          file: 'S' + ep.season + ' E' + ep.episode,
+          title: ep.name || 'Episode ' + ep.episode,
+          season: ep.season,
+          episode: ep.episode,
+          url: 'https://vidlink.pro/tv/' + tmdbId + '/' + ep.season + '/' + ep.episode,
+          size: null,
+          seconds: ep.runtime ? ep.runtime * 60 : null,
+          needsStream: true,
+        });
+      }
+    } else {
+      episodes.push({
+        key: 'tmdb:' + tmdbId + ':movie',
+        itemId: id,
+        file: 'film',
+        title: info?.title || 'Film',
+        season: null,
+        episode: null,
+        url: 'https://vidlink.pro/movie/' + tmdbId,
+        size: null,
+        seconds: null,
+        needsStream: true,
+      });
+    }
+    if (episodes.length === 0) throw new Error('TMDB has no episodes for this title.');
+    return {
+      id,
+      title: info?.title || id,
+      year: info?.year || '',
+      description: info?.overview || '',
+      publicDomain: false,
+      thumb: info?.poster || '',
       episodes,
     };
   }

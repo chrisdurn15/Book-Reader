@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useEventListener } from 'expo';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { videoTheme } from '../constants/videoTheme';
@@ -8,7 +9,7 @@ import { EmbedPlayer } from '../components/EmbedPlayer';
 import { HomeButton } from '../components/HomeButton';
 import { avoidStreamHost, forgetStream, resolveDownloadStream, resolveStream, type ResolvedStream } from '../services/videoSearch/playback';
 import { isPlaylist, noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
-import { openDecks, shuffleShelf, type Deck, type DeckItem } from '../services/decks';
+import { MODE_LABEL, cycleShelf, openDecks, type Deck, type DeckItem } from '../services/decks';
 
 import {
   cancelDownload,
@@ -117,7 +118,11 @@ function shortDate(value: string | undefined): string {
 // Frontside links are player/embed pages with no media extension: those run in a browser.
 
 export default function VideosScreen() {
-  
+  // A card tapped on the category screen arrives as `open=<item id>`: this screen owns the item path and
+  // the player, so the second route hands the id over instead of reimplementing them.
+  const routeParams = useLocalSearchParams<{ open?: string }>();
+  const openedFromRoute = useRef('');
+
   // Everything that is actually video — the stage, the cards, the artwork — uses the Videos template,
   // because a beige field is a paper metaphor and it mutes a poster.
   const vt = videoTheme();
@@ -279,6 +284,18 @@ export default function VideosScreen() {
   });
 
   useEffect(() => {
+    const wanted = typeof routeParams.open === 'string' ? routeParams.open : '';
+    if (wanted && openedFromRoute.current !== wanted) {
+      openedFromRoute.current = wanted;
+      setTab('search');
+      void openItem(wanted);
+    }
+    // openItem closes over state that changes every render; re-running on it would reopen the item
+    // on every keystroke elsewhere on the screen.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeParams.open]);
+
+  useEffect(() => {
     let alive = true;
     loadVideoPrefs().then((p) => alive && setAutoplay(p.autoplay));
     // The shelves are chosen per mount, never per render, so scrolling or opening the player cannot
@@ -304,8 +321,12 @@ export default function VideosScreen() {
   }, []);
 
   /** ⟳ on one shelf: a different list of that kind in its place, without touching the others. */
-  async function shuffle(shelf: Deck) {
-    const next = await shuffleShelf(shelf.id);
+  /**
+   * The pill on a rail: the same shelf in its next mode (popular → top rated → trending → popular), so the
+   * shelf answers three different questions without the rail ever moving or the label ever lying.
+   */
+  async function cycle(shelf: Deck) {
+    const next = await cycleShelf(shelf.id, shelf.mode);
     if (!next) return;
     setDecks((prev) => prev.map((d) => (d.id === shelf.id ? next : d)));
   }
@@ -861,8 +882,17 @@ export default function VideosScreen() {
               >
                 {(shelf.label + ' · ' + shelf.source).toUpperCase()}
               </Text>
-              <Pressable onPress={() => void shuffle(shelf)} hitSlop={10} accessibilityLabel="Show another list">
-                <Text style={{ color: vt.muted, fontSize: 18 }}>⟳</Text>
+              {/* A labelled button rather than a refresh glyph: it says what the shelf is showing now, and
+                  the chevron says it will become something else. */}
+              <Pressable
+                onPress={() => void cycle(shelf)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={'Showing ' + MODE_LABEL[shelf.mode] + '. Switch to the next list.'}
+                style={[styles.modePill, { backgroundColor: vt.surface, borderColor: vt.hairline }]}
+              >
+                <Text style={{ color: vt.text, fontSize: 12, fontWeight: '700' }}>{MODE_LABEL[shelf.mode]}</Text>
+                <Text style={{ color: vt.muted, fontSize: 11, marginLeft: 5 }}>›</Text>
               </Pressable>
             </View>
             <FlatList
@@ -870,6 +900,31 @@ export default function VideosScreen() {
               data={shelf.items}
               keyExtractor={(entry) => entry.id}
               renderItem={({ item }) => deckCard(item)}
+              // The rail ends in a door rather than a dead stop: everything in this category, in this mode,
+              // loaded as far as the person keeps scrolling.
+              ListFooterComponent={
+                !shelf.hasMore ? undefined : (
+                  <Pressable
+                    onPress={() =>
+                      router.push({
+                        pathname: '/category',
+                        params: { shelf: shelf.id, mode: shelf.mode },
+                      })
+                    }
+                    style={[styles.seeAll, { width: RAIL_CARD_WIDTH, backgroundColor: vt.surface, borderColor: vt.hairline }]}
+                    accessibilityRole="button"
+                    accessibilityLabel={'See all ' + shelf.label}
+                  >
+                    <Text style={{ color: vt.text, fontSize: 22, fontWeight: '300' }}>›</Text>
+                    <Text style={{ color: vt.text, fontSize: 12, fontWeight: '700', marginTop: 6, textAlign: 'center' }}>
+                      See all
+                    </Text>
+                    <Text style={{ color: vt.muted, fontSize: 11, marginTop: 2, textAlign: 'center' }}>
+                      {shelf.items.length}+
+                    </Text>
+                  </Pressable>
+                )
+              }
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={{ paddingHorizontal: 18 }}
               // Only what is on screen is mounted: ten rails of twenty posters is otherwise 200 images at once.
@@ -1283,6 +1338,9 @@ const styles = StyleSheet.create({
   // A deck tile: 2:3 poster, two columns, so a 20-item deck is one screen-and-a-half of scrolling.
   deckArt: { width: '100%', aspectRatio: 2 / 3, borderRadius: 16, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   railSkeleton: { aspectRatio: 2 / 3, borderRadius: 16 },
+  // The mode switch: big enough to hit, and labelled so it never reads as a refresh.
+  modePill: { flexDirection: 'row', alignItems: 'center', paddingVertical: 7, paddingHorizontal: 12, borderRadius: 999, borderWidth: 1 },
+  seeAll: { aspectRatio: 2 / 3, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   // The fade that keeps a title legible over any poster, and the box it sits in.
   deckFade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '52%' },
   deckTitleBox: { position: 'absolute', left: 10, right: 10, bottom: 10 },

@@ -23,7 +23,8 @@ import { THEMES, type ThemeKey } from '../constants/readerThemes';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
-import { LIBGEN_MIRRORS, ANNA_MIRRORS, ZLIBRARY_MIRRORS, MirrorEntry } from '../constants/mirrors';
+import { ZLIBRARY_MIRRORS } from '../constants/mirrors';
+import { libgenMirrorList, resolveLibgenFile, searchLibgenRows, type LibgenRow } from '../services/libgen';
 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -1348,7 +1349,7 @@ function buildBook(rawPages: RawItem[][], outline: OutlineItem[]): Book {
   return { kind: 'pdf', pages: bookPages, flat, flatStart, srcOf, pageOfSrc, toc, links, note };
 }
 // ---- Finding books online ---------------------------------------------------------------
-type SourceKey = 'ia' | 'ol' | 'gutenberg' | 'commons' | 'oapen' | 'doab' | 'google' | 'wikisource' | 'arxiv' | 's2' | 'nasa' | 'libgen' | 'zlibrary' | 'annas';
+type SourceKey = 'ia' | 'ol' | 'gutenberg' | 'commons' | 'oapen' | 'doab' | 'google' | 'wikisource' | 'arxiv' | 's2' | 'nasa' | 'libgen' | 'zlibrary';
 type SearchResult = {
   format?: string;
   key: string;
@@ -1377,7 +1378,6 @@ const SOURCES: Array<{ key: SourceKey; label: string; on: boolean }> = [
   { key: 'google', label: 'Google Books (free)', on: true },
   { key: 'wikisource', label: 'Wikisource (EPUB)', on: true },
   { key: 'libgen', label: 'LibGen', on: true },
-  { key: 'annas', label: "Anna's Archive", on: true },
   { key: 'zlibrary', label: 'Z-Library', on: false },
   { key: 'arxiv', label: 'arXiv (papers)', on: false },
   { key: 's2', label: 'Semantic Scholar (papers)', on: false },
@@ -1388,9 +1388,10 @@ const ALLOWED_HOSTS = [
   'archive.org', 'wikimedia.org', 'oapen.org', 'doabooks.org', 'arxiv.org',
   'openlibrary.org', 'gutenberg.org', 'nasa.gov',
   'google.com', 'googleusercontent.com', 'googleapis.com', 'wikisource.org', 'wmcloud.org',
-  'libgen.is', 'libgen.li', 'libgen.rs', 'library.lol',
+  'libgen.la', 'libgen.vg', 'libgen.is', 'libgen.li', 'libgen.rs', 'library.lol',
+  // LibGen's download chain redirects here; without it the resolved file URL is refused.
+  'booksdl.lc', 'booksdl.org',
   '1lib.fr', 'z-lib.io', 'z-library.ec', 'z-library.sk',
-  'annas-archive.org', 'annas-archive.gl', 'annas-archive.li'
 ];
 function allowedUrl(u: string): boolean {
   const m = u.match(/^https:\/\/([^\/:?#]+)/i);
@@ -1457,11 +1458,6 @@ async function getJson(url: string): Promise<any> {
 }
 async function getText(url: string): Promise<string> {
   return (await fetchWithTimeout(url, 15000, getRandomUserAgent())).text();
-}
-async function getTextWithUA(url: string, ua: string, ms = 15000, retryCount = 0): Promise<string> {
-  const r = await fetchWithTimeout(url, ms, ua, retryCount);
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  return await r.text();
 }
 async function iaPdfUrl(ids: string[]): Promise<{ url: string; size: number | null }> {
   let sawImageOnly = false;
@@ -1664,154 +1660,47 @@ function parseArxiv(xml: string): SearchResult[] {
 }
 
 // === LIBGEN ===
-type LibGenRow = {
-  md5: string;
-  title: string;
-  ext: string;
-  size: number | null;
-  author: string;
-  year: string;
-};
-
-function parseLibgenHtml(html: string): LibGenRow[] {
-  const rows: LibGenRow[] = [];
-  const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
-  let m: RegExpExecArray | null;
-  
-  while ((m = trRe.exec(html)) !== null) {
-    const row = m[1];
-    const md5m = row.match(/\b([a-f0-9]{32})\b/i);
-    if (!md5m) continue;
-    const md5 = md5m[1].toLowerCase();
-    
-    const anchorRe = /<a\s+([^>]*)>([\s\S]*?)<\/a>/gi;
-    let a: RegExpExecArray | null;
-    let title = '';
-    
-    while ((a = anchorRe.exec(row)) !== null) {
-      const href = a[1];
-      let text = stripHtml(a[2]).trim();
-
-      // Skip tooltip / data-attribute anchors that only carry metadata.
-      if (href.includes('data-toggle') || href.includes('data-placement') || href.includes('data-html')) continue;
-      // Skip mirror labels and download links.
-      if (/^(libgen(\.\w+)?|library\.lol|libgen\.gs|libgen\.pm|libgen\.is|libgen\.rs|libgen\.li|libgen\.lc|libgen\.vg|libgen\.la|libgen\.bz|libgen\.gl|libgen\.st|cdn|torrent|torrents|magzdb|nexus|1lib|z-lib|zlibrary)$/.test(text)) continue;
-      if (/\/(get\.php|ads\.php|torrents?\.php|\/main\/)/i.test(href)) continue;
-
-      // First clean anchor text is the title; prefer the one containing md5=.
-      if (!title || href.includes('md5=') && text.length > title.length) {
-        title = text;
-      }
-    }
-    if (!title || title.length < 2) continue;
-    
-    // LibGen serves many formats (pdf, epub, mobi, azw3, fb2, txt, doc, cbz, djvu, ...).
-    // Match the real extension so the app shows the correct format and filters sensibly.
-    const extm = row.match(/\b(pdf|mobi|epub|mobi|azw3|fb2|txt|doc|docx|cbz|djvu)\b/i);
-    const ext = (extm ? extm[1].toLowerCase() : '') || 'unknown';
-    const sizem = row.match(/(\d+(?:\.\d+)?)\s*(MB|KB|GB|B)\b/i);
-    let size: number | null = null;
-    if (sizem) {
-      const n = parseFloat(sizem[1]);
-      const u = sizem[2].toUpperCase();
-      size = u === 'GB' ? n * 1e9 : u === 'MB' ? n * 1e6 : u === 'KB' ? n * 1e3 : n;
-    }
-    rows.push({ md5, title, ext, size, author: '', year: '' });
-  }
-  return rows;
-}
-
-function libgenResult(row: LibGenRow, mirror: string): SearchResult {
+// Search, table parsing and the download chain (get.php → key= → cdnN.booksdl.lc) live in
+// src/services/libgen.ts. This screen only maps a parsed row to something it can render.
+function libgenResult(row: LibgenRow, mirror: string): SearchResult {
   return {
     key: 'libgen:' + row.md5,
     source: 'libgen',
-    format: row.ext,
+    format: row.ext || 'pdf',
     title: row.title,
-    author: '',
-    year: '',
+    author: row.author,
+    year: row.year,
     description: '',
     cover: null,
-    pages: null,
-    size: row.size,
-    detail: ['LibGen MD5: ' + row.md5, 'Mirror: ' + mirror.replace(/^https?:\/\//, '')],
+    pages: row.pages ? Number(row.pages) || null : null,
+    size: row.sizeBytes,
+    detail: [
+      row.language ? 'Language: ' + row.language : '',
+      row.pages && Number(row.pages) > 0 ? row.pages + ' pages' : '',
+      'LibGen · ' + mirror.replace(/^https?:\/\//, ''),
+    ].filter(Boolean),
     getUrl: async () => {
-      const primary = cachedLibgenMirror?.base ?? (await findLiveLibgenMirror());
-      const order = primary
-        ? [primary, ...CANDIDATE_MIRRORS.filter((m) => m !== primary)]
-        : CANDIDATE_MIRRORS;
+      // Start at the mirror the row came from, then fall back through the health-ordered list.
+      const order = [mirror, ...libgenMirrorList().filter((m) => m !== mirror)];
+      let reason = 'no mirror answered';
       for (const m of order) {
-        const url = m + '/get.php?md5=' + row.md5;
         try {
-          const r = await fetchWithTimeout(url, 8000);
-          // LibGen returns 404 for files that are no longer available; skip those
-          // mirrors and try the next one.
-          if (r.ok) return { url, size: row.size };
-        } catch {
-          // try next mirror
+          const url = await resolveLibgenFile(m, row.md5);
+          return { url, size: row.sizeBytes };
+        } catch (err) {
+          reason = err instanceof Error ? err.message : String(err);
         }
       }
-      throw new Error('All LibGen mirrors failed for this file.');
+      throw new Error('LibGen could not serve this file (' + reason + ').');
     },
   };
-}
-
-const CANDIDATE_MIRRORS = [
-  'https://libgen.li',
-  'https://libgen.vg',
-  'https://libgen.is',
-  'https://libgen.rs',
-  'https://libgen.gs',
-  'https://libgen.st',
-];
-
-let cachedLibgenMirror: { base: string; at: number } | null = null;
-
-async function checkMirrorHealth(base: string): Promise<boolean> {
-  try {
-    const r = await fetchWithTimeout(base + '/', 5000);
-    return r.ok;
-  } catch {
-    return false;
-  }
-}
-
-async function getHealthyMirror(mirrors: MirrorEntry[]): Promise<string | null> {
-  for (const base of mirrors) {
-    if (await checkMirrorHealth(base.url)) {
-      return base.url;
-    }
-  }
-  return null;
-}
-
-async function findLiveLibgenMirror(): Promise<string | null> {
-  if (cachedLibgenMirror && Date.now() - cachedLibgenMirror.at < 5 * 60 * 1000) {
-    return cachedLibgenMirror.base;
-  }
-  const base = await getHealthyMirror(LIBGEN_MIRRORS);
-  if (base) {
-    cachedLibgenMirror = { base, at: Date.now() };
-  }
-  return base;
 }
 
 async function searchLibgen(q: string): Promise<SearchResult[]> {
   const words = cleanQuery(q);
   if (!words.length) return [];
-  const base = await findLiveLibgenMirror();
-  if (!base) return [];
-  try {
-    const url =
-      base + '/index.php?req=' + encodeURIComponent(words.join(' ')) +
-      '&columns[]=t&columns[]=a&objects[]=f&open=0&res=25&view=simple&phrase=1&display=table';
-    const UA = getRandomUserAgent();
-    const html = await getTextWithUA(url, UA);
-
-    const rows = parseLibgenHtml(html);
-    return rows.map((r) => libgenResult(r, base));
-  } catch {
-    return [];
-  }
+  const rows = await searchLibgenRows(words.join(' '));
+  return rows.map((r) => libgenResult(r, r.mirror));
 }
 
 // === ZLIB ===
@@ -1887,198 +1776,9 @@ async function searchZlibrary(q: string): Promise<SearchResult[]> {
   }
   return [];
 }
-// === ANNAS ===
-// === ANNAS ===
-import { isChallengePage } from '@/services/annas-archive/mirror-engine';
-import { CookieJar } from '@/services/annas-archive/cookie-jar';
-import { parseAnnasHtml, type SearchResult as AnnasSearchResult } from '@/services/annas-archive/annas-search-service';
-import { fetchDetailMetadata, type DetailMetadata } from '@/services/annas-archive/detail-metadata';
-
-async function searchAnnas(
-  q: string,
-  setScraperUrl: (url: string | null) => void,
-  annasResolverRef: React.MutableRefObject<((results: SearchResult[]) => void) | null>
-): Promise<SearchResult[]> {
-  const words = cleanQuery(q);
-  if (words.length === 0) return [];
-  const text = words.join(' ');
-
-  const jar = new CookieJar();
-  const best = await findAnnasMirror(ANNA_MIRRORS, text);
-  if (!best) {
-    setScraperUrl(null);
-    annasResolverRef.current = null;
-    return [];
-  }
-
-  const uri = `${best.url}/search?q=${encodeURIComponent(text)}&display=table`;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20_000);
-
-  try {
-    // First request captures the Cloudflare challenge cookies so we can replay them.
-    console.log('[annas-debug] uri=', uri);
-    const first = await fetch(uri, {
-      method: 'GET',
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; BookReader/1.0)',
-        Accept: 'text/html',
-      },
-      signal: controller.signal,
-    });
-    const firstBody = await first.text();
-    console.log('[annas-debug] firstBody.length=', firstBody.length);
-    jar.captureFromDocument(best.url, firstBody);
-
-    const parsed = parseAnnasHtml(firstBody, best.url);
-    console.log('[annas-debug] parsed.length=', parsed.length);
-    if (parsed.length > 0) {
-      const results = await convertAnnasResults(parsed, best.url);
-      annasResolverRef.current?.(results);
-      annasResolverRef.current = null;
-      setScraperUrl(null);
-      return results;
-    }
-
-    // Challenge page — try the next mirror.
-    setScraperUrl(null);
-    const next = await findAnnasMirror(ANNA_MIRRORS, text);
-    if (next && next.url !== best.url) {
-      const nextUri = `${next.url}/search?q=${encodeURIComponent(text)}&display=table`;
-      const controller2 = new AbortController();
-      const timeout2 = setTimeout(() => controller2.abort(), 20_000);
-      try {
-        const second = await fetch(nextUri, {
-          method: 'GET',
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (compatible; BookReader/1.0)',
-            Accept: 'text/html',
-            Cookie: jar.toHeader(next.url) ?? '',
-          },
-          signal: controller2.signal,
-        });
-        const secondBody = await second.text();
-        const secondParsed = parseAnnasHtml(secondBody, next.url);
-        if (secondParsed.length > 0) {
-          const results = await convertAnnasResults(secondParsed, next.url);
-          annasResolverRef.current?.(results);
-          annasResolverRef.current = null;
-          setScraperUrl(null);
-          return results;
-        }
-      } finally {
-        clearTimeout(timeout2);
-        controller2.abort();
-      }
-    }
-
-    annasResolverRef.current = null;
-    setScraperUrl(null);
-    return [];
-  } catch (e) {
-    annasResolverRef.current = null;
-    setScraperUrl(null);
-    return [];
-  }
-}
-
-const isChallenge = (text: string): boolean => {
-  return text.includes('Checking your browser') || isChallengePage(text);
-};
-
-async function convertAnnasResults(
-  parsed: AnnasSearchResult[],
-  baseUrl: string
-): Promise<SearchResult[]> {
-  const results: SearchResult[] = [];
-  const seen = new Set<string>();
-  for (const item of parsed) {
-    const id = item.id;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    results.push({
-      key: `annas:${id}`,
-      source: 'annas',
-      format: 'epub',
-      title: item.title,
-      author: item.author,
-      year: item.year ? String(item.year) : '',
-      description: item.description,
-      cover: null,
-      pages: null,
-      size: item.size ?? null,
-      detail: [`Anna's Archive: ${item.title}`],
-      getUrl: async () => {
-        try {
-          const detailUrl = `${baseUrl}/books/${id}`;
-          const r = await fetchWithTimeout(detailUrl, 8000);
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
-          return { url: detailUrl, size: item.size ?? null };
-        } catch {
-          return { url: `${baseUrl}/download/${id}`, size: item.size ?? null };
-        }
-      },
-    });
-  }
-  return results;
-}
-
-/**
- * Fetch per-book metadata (format / year / language / cover / size) from the
- * detail page. This works today even though the direct download is currently
- * account-gated, so the results list can show real format/size/year info.
- */
-export async function fetchAnnasMetadata(
-  bookId: string,
-  baseUrl: string,
-): Promise<DetailMetadata> {
-  return fetchDetailMetadata(bookId, baseUrl);
-}
-
-async function findAnnasMirror(
-  entries: typeof ANNA_MIRRORS,
-  query: string,
-): Promise<MirrorEntry | null> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15_000);
-  let lastErr: unknown = null;
-  for (const entry of entries) {
-    try {
-      // Use the real query (not a benign ping) so we validate the mirror actually
-      // serves book results. Anna's Archive's `__ping__` endpoint returns a 200 with
-      // no challenge but matches zero results, so a mirror could pass that check yet
-      // yield nothing. We therefore reject both challenge pages AND tiny/stub responses
-      // (e.g. a dead mirror that only serves ~1KB) so the app only ever uses a mirror
-      // that actually returns book results.
-      const res = await fetch(`${entry.url}/search?q=${encodeURIComponent(query)}&display=table`, {
-        method: 'GET',
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; BookReader/1.0)',
-          Accept: 'text/html',
-        },
-        signal: controller.signal,
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = await res.text();
-      // Reject tiny/stub responses. A dead mirror (e.g. a parked domain) may return a
-      // small, non-challenge HTML page that matches zero book links. We require a real
-      // search payload so the picked mirror actually serves results.
-      if (body.length < 8_000) continue;
-      if (isChallenge(body)) continue;
-      clearTimeout(timeout);
-      return entry;
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  clearTimeout(timeout);
-  return null;
-}
 async function searchSource(
   src: SourceKey, 
   q: string,
-  setScraperUrl: (url: string | null) => void,
-  annasResolverRef: React.MutableRefObject<((results: SearchResult[]) => void) | null>
 ): Promise<SearchResult[]> {
   const words = cleanQuery(q);
   if (words.length === 0) return [];
@@ -2144,9 +1844,6 @@ async function searchSource(
   }
   if (src === 'libgen') {
     return searchLibgen(text);
-  }
-  if (src === 'annas') {
-    return searchAnnas(text, setScraperUrl, annasResolverRef);
   }
   if (src === 'zlibrary') {
     return searchZlibrary(text);
@@ -2654,9 +2351,6 @@ export default function ReaderScreen() {
   const insets = useSafeAreaInsets();
   const { width: winW } = useWindowDimensions();
   const webRef = useRef<WebView<{}>>(null);
-  const scraperRef = useRef<WebView<{}>>(null);
-  const annasResolverRef = useRef<((results: SearchResult[]) => void) | null>(null);
-  const [scraperUrl, setScraperUrl] = useState<string | null>(null);
   const listRef = useRef<FlatList<Block>>(null);
   const spreadRef = useRef<FlatList<number>>(null);
   const pagesRef = useRef<RawItem[][]>([]);
@@ -2699,7 +2393,7 @@ export default function ReaderScreen() {
   const [query, setQuery] = useState('');
   const [enabled, setEnabled] = useState<Record<SourceKey, boolean>>({
     ia: true, ol: true, gutenberg: true, commons: true, oapen: true, doab: true, google: true, wikisource: true, s2: false,
-    libgen: true, annas: true, zlibrary: false, arxiv: false, nasa: false,
+    libgen: true, zlibrary: false, arxiv: false, nasa: false,
   });
   
   const [zUserId, setZUserId] = useState('');
@@ -3024,7 +2718,7 @@ export default function ReaderScreen() {
     await Promise.all(
       active.map(async (src, i) => {
         try {
-          lists[i] = await searchSource(src.key, q, setScraperUrl, annasResolverRef);
+          lists[i] = await searchSource(src.key, q);
           if (lists[i].length === 0) notes[i] = src.label + ': no results';
           counts[i] = src.label + '=' + lists[i].length;
         } catch (e) {
@@ -3098,26 +2792,6 @@ export default function ReaderScreen() {
       return;
     }
     
-    if (r.source === 'annas') {
-      const baseUrl = r.detail[0].match(/annas-archive\.\w+/i)?.[0] ?? 'https://annas-archive.is';
-      const id = r.key.split(':')[1];
-      // Fetch metadata (format/year/cover) from the detail page — works today.
-      try {
-        const meta = await fetchAnnasMetadata(id, baseUrl);
-        if (meta.format && meta.format !== 'unknown') r.format = meta.format === 'EPUB' ? 'epub' : 'pdf';
-        if (meta.cover) r.cover = meta.cover;
-        if (meta.year) r.year = String(meta.year);
-      } catch {
-        /* ignore metadata fetch */
-      }
-      // Direct delivery is currently account-gated; open the detail page so the
-      // WebView can render the real download button once file delivery is finalized.
-      const url = `${baseUrl}/books/${id}`;
-      Linking.openURL(url);
-      setDl((d) => ({ ...d, [r.key]: { pct: 100 } }));
-      return;
-    }
-
     let dest = '';
     try {
       const { url, size } = await r.getUrl();
@@ -3548,103 +3222,6 @@ export default function ReaderScreen() {
     <View style={[styles.screen, { backgroundColor: theme.bg, paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
 
-      {/* HIDDEN WEBVIEW FOR ANNA'S ARCHIVE */}
-      {scraperUrl && (
-        <WebView
-          ref={scraperRef}
-          source={{ uri: scraperUrl }}
-          style={{ width: 0, height: 0, opacity: 0, position: 'absolute' }}
-          javaScriptEnabled={true}
-          domStorageEnabled={true}
-          onLoadEnd={() => {
-            // Poll every 2 seconds for up to 15 seconds to check if results are ready
-            const interval = setInterval(() => {
-              const script = `
-                (function() {
-                  if (!document.body || document.body.innerText.includes('Checking your browser')) return;
-                  
-                  const results = [];
-                  const seen = new Set();
-                  const anchors = document.querySelectorAll('a[href^="/md5/"]');
-                  
-                  anchors.forEach(anchor => {
-                    const href = anchor.getAttribute('href');
-                    const md5Match = href.match(/\\/md5\\/([a-f0-9]{32})/i);
-                    if (!md5Match) return;
-                    
-                    const md5 = md5Match[1].toLowerCase();
-                    if (seen.has(md5)) return;
-                    
-                    const linkText = anchor.textContent.trim();
-                    if (!linkText || linkText.toLowerCase() === 'save') return;
-                    
-                    let title = linkText.substring(0, 200);
-                    let author = '';
-                    
-                    const container = anchor.closest('div');
-                    if (container) {
-                      const h3 = container.querySelector('h3');
-                      if (h3) title = h3.textContent.trim();
-                      
-                      const authorDiv = container.querySelector('.text-sm.text-gray-500');
-                      if (authorDiv) author = authorDiv.textContent.trim();
-                    }
-                    
-                    const contextText = (container ? container.textContent : '').trim();
-                    const formatMatch = contextText.match(/\\b(pdf|epub|mobi|azw3)\\b/i);
-                    const format = formatMatch ? formatMatch[1].toLowerCase() : 'pdf';
-                    
-                    const sizeMatch = contextText.match(/(\\d+(?:\\.\\d+)?)\\s*(MB|KB|GB)/i);
-                    let size = null;
-                    if (sizeMatch) {
-                      const n = parseFloat(sizeMatch[1]);
-                      const unit = sizeMatch[2].toUpperCase();
-                      if (unit === 'GB') size = n * 1e9;
-                      else if (unit === 'MB') size = n * 1e6;
-                      else if (unit === 'KB') size = n * 1e3;
-                    }
-                    
-                    seen.add(md5);
-                    results.push({
-                      key: 'annas:' + md5,
-                      source: 'annas',
-                      format: format,
-                      title: title,
-                      author: author,
-                      year: '',
-                      description: '',
-                      cover: null,
-                      pages: null,
-                      size: size,
-                      detail: ["Anna's Archive MD5: " + md5],
-                    });
-                  });
-                  
-                  if (results.length > 0) {
-                    window.ReactNativeWebView.postMessage(JSON.stringify({
-                      type: 'annas-results',
-                      results: results
-                    }));
-                  }
-                })();
-              `;
-              scraperRef.current?.injectJavaScript(script);
-            }, 2000);
-
-            setTimeout(() => clearInterval(interval), 15000);
-          }}
-          onMessage={(event: WebViewMessageEvent) => {
-            try {
-              const data = JSON.parse(event.nativeEvent.data);
-              if (data.type === 'annas-results' && annasResolverRef.current) {
-                annasResolverRef.current(data.results);
-                annasResolverRef.current = null;
-                setScraperUrl(null); // Unmount WebView
-              }
-            } catch (e) {}
-          }}
-        />
-      )}
 
       {showTopRow && (
         <View style={styles.topRow}>
@@ -3705,25 +3282,6 @@ export default function ReaderScreen() {
           {wideButton('Library', () => setPanel('library'))}
           {wideButton('Find books', () => setPanel('search'))}
           {wideButton('Movies & TV', openVideos)}
-          <Text style={[styles.sectionLabel, { color: theme.muted, marginTop: 28 }]}>RECENT</Text>
-          {library.length === 0 ? (
-            <Text style={{ color: theme.muted, fontSize: 15 }}>Books you open or download will appear here.</Text>
-          ) : (
-            library
-              .slice()
-              .sort((a, b) => (bookmarks[b.file]?.at ?? b.added) - (bookmarks[a.file]?.at ?? a.added))
-              .slice(0, 3)
-              .map((b) => {
-                const bm = bookmarks[b.file];
-                const sub = [b.author, bm ? 'Continue at page ' + (bm.page + 1) : ''].filter(Boolean).join(' · ');
-                return (
-                  <Pressable key={b.id} onPress={() => openLibraryBook(b)} style={{ paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: theme.muted + '66' }}>
-                    <Text numberOfLines={1} style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>{b.title}</Text>
-                    {!!sub && <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 13 }}>{sub}</Text>}
-                  </Pressable>
-                );
-              })
-          )}
         </View>
       )}
 

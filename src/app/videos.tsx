@@ -892,15 +892,14 @@ export default function VideosScreen() {
     return out;
   }, [item]);
 
-  // The deck: poster tiles with the label of the shelf they came from, so a tap is never a surprise about
-  // where the title came from. No poster falls back to the title's initials rather than breaking the grid.
+  // The deck: posters with the title *on* the artwork, a score pill and the kind, which is what makes a
+  // shelf read as streaming rather than as a list of links. The fade is eight stacked bands: there is no
+  // gradient library installed, and at these opacities the step is invisible.
   function deckCard(entry: DeckItem) {
-    const sub = [entry.year, entry.rating ? '★' + entry.rating : '', entry.kind === 'movie' ? 'Film' : entry.kind === 'show' ? 'Show' : '']
-      .filter(Boolean)
-      .join(' · ');
+    const meta = [entry.year, entry.kind === 'movie' ? 'Film' : entry.kind === 'show' ? 'Show' : ''].filter(Boolean).join(' · ');
     return (
-      <Pressable key={entry.id} onPress={() => void openItem(entry.id)} style={{ width: '48%', marginBottom: 16 }}>
-        <View style={[styles.deckArt, { backgroundColor: vt.surface }]}>
+      <Pressable key={entry.id} onPress={() => void openItem(entry.id)} style={{ width: '48%', marginBottom: 18 }}>
+        <View style={[styles.deckArt, { backgroundColor: vt.surface, borderColor: vt.hairline }]}>
           {entry.poster ? (
             <Image source={{ uri: entry.poster }} style={{ width: '100%', height: '100%' }} />
           ) : (
@@ -908,15 +907,24 @@ export default function VideosScreen() {
               {entry.title.slice(0, 2).toUpperCase()}
             </Text>
           )}
+          {/* The lower half darkens so the title stays legible over any artwork. */}
+          <View pointerEvents="none" style={styles.deckFade}>
+            {Array.from({ length: 8 }).map((_, i) => (
+              <View key={i} style={{ flex: 1, backgroundColor: 'rgba(8,9,12,' + (0.055 * (i + 1)).toFixed(3) + ')' }} />
+            ))}
+          </View>
+          {!!entry.rating && (
+            <View style={[styles.deckBadge, { backgroundColor: vt.scrim }]}>
+              <Text style={{ color: vt.text, fontSize: 11, fontWeight: '800' }}>★ {entry.rating}</Text>
+            </View>
+          )}
+          <View style={styles.deckTitleBox} pointerEvents="none">
+            <Text numberOfLines={2} style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 14, lineHeight: 18 }}>
+              {entry.title}
+            </Text>
+            {!!meta && <Text style={{ color: '#D8DCE6', fontSize: 11, marginTop: 2 }}>{meta}</Text>}
+          </View>
         </View>
-        <Text numberOfLines={2} style={{ color: vt.text, fontWeight: '600', fontSize: 13, marginTop: 6 }}>
-          {entry.title}
-        </Text>
-        {!!sub && (
-          <Text numberOfLines={1} style={{ color: vt.muted, fontSize: 12 }}>
-            {sub}
-          </Text>
-        )}
       </Pressable>
     );
   }
@@ -1389,7 +1397,11 @@ const styles = StyleSheet.create({
   epStill: { width: 96, height: 54, borderRadius: 10, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', marginRight: 12 },
   thumb: { width: 88, height: 62, borderRadius: 6 },
   // A deck tile: 2:3 poster, two columns, so a 20-item deck is one screen-and-a-half of scrolling.
-  deckArt: { width: '100%', aspectRatio: 2 / 3, borderRadius: 10, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
+  deckArt: { width: '100%', aspectRatio: 2 / 3, borderRadius: 16, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  // The fade that keeps a title legible over any poster, and the box it sits in.
+  deckFade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '52%' },
+  deckTitleBox: { position: 'absolute', left: 10, right: 10, bottom: 10 },
+  deckBadge: { position: 'absolute', top: 8, right: 8, paddingHorizontal: 6, paddingVertical: 3, borderRadius: 8 },
   itemTitle: { fontSize: 22, fontWeight: '700' },
   seasonRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingTop: 22, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   // The site a group of results came from.

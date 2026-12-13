@@ -65,7 +65,7 @@ const recordsFile = (FileSystem.documentDirectory ?? '') + 'fmhy-site-records.js
 // Bump when the ordering logic changes so an old cache cannot keep a stale order alive. The sections
 // are part of the key as well: narrowing the scraped list must invalidate a day-old cache immediately,
 // which is a bug that already bit once (arrowtv stayed in the list for a day after it was dropped).
-const CACHE_VERSION = 6;
+const CACHE_VERSION = 7;
 const CACHE_SECTIONS = SOURCE_SECTIONS.join(',');
 type Cache = { v?: number; at: number; sections?: string; sites: Frontside[] };
 
@@ -396,12 +396,21 @@ function merge(discovered: Frontside[], bundled: Frontside[]): Frontside[] {
  */
 export async function getFrontsides(): Promise<Frontside[]> {
   const cached = await readCache();
-  if (cached) return cached.sites;
+  if (cached) return byDeclaredSources(cached.sites);
   const discovered = await discover();
   const sites = await rank(merge(discovered, FRONTSIDES));
   console.log('[fmhy] sources: ' + (discovered.length ? discovered.map((s) => s.domain).join(', ') : 'bundled only'));
   await writeCache({ v: CACHE_VERSION, at: Date.now(), sections: CACHE_SECTIONS, sites });
-  return sites;
+  return byDeclaredSources(sites);
+}
+
+/**
+ * Order by the number of sources fmhy says each site carries. It is the one breadth signal that costs
+ * nothing to obtain — the list states it next to the link — and it puts the sites that actually
+ * aggregate many providers in front of the ones with three.
+ */
+function byDeclaredSources(sites: Frontside[]): Frontside[] {
+  return [...sites].sort((a, b) => (b.sources ?? 0) - (a.sources ?? 0));
 }
 
 /** Drops the cache so the next search re-checks fmhy. */

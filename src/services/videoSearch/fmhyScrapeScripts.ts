@@ -3,7 +3,7 @@
 // run inside Playwright on a server and inside the hidden React Native WebView on the device, so the
 // on-device and remote paths cannot drift apart.
 
-export type Frontside = { name: string; domain: string; searchPath: string };
+export type Frontside = { name: string; domain: string; searchPath: string; sources?: number };
 
 // Bundled fallback list: used when fmhy cannot be reached, and merged in on every search. Kept to the
 // sites measured playing episodes (FRONTSIDE-MINING.md). Aggregators are deliberately absent — one that
@@ -115,13 +115,18 @@ export function sectionSlice(html: string, id: string): string {
 }
 
 // The anchors of each list item, the item's own link first and its mirrors after it.
-function listEntries(html: string): { href: string; text: string }[] {
-  const out: { href: string; text: string }[] = [];
+function listEntries(html: string): { href: string; text: string; sources: number }[] {
+  const out: { href: string; text: string; sources: number }[] = [];
   for (const item of html.split(/<li[\s>]/i).slice(1)) {
     const anchors = [...item.matchAll(/<a[^>]+href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)];
+    // fmhy states how many sources each entry carries ("HydraHD, 2 - 13 Sources"), and that count is a
+    // better ranking signal than anything measured from the markup: it is the site's own breadth.
+    const plain = item.replace(/<[^>]+>/g, ' ');
+    const counted = /(\d{1,3})\s*sources?\b/i.exec(plain);
+    const sources = counted ? Number(counted[1]) : 0;
     for (const a of anchors) {
       const text = a[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-      out.push({ href: a[1], text });
+      out.push({ href: a[1], text, sources });
     }
   }
   return out;
@@ -131,7 +136,7 @@ export function parseFmhySources(html: string): Frontside[] {
   const found: Frontside[] = [];
   const seenHost = new Set<string>();
   for (const id of SOURCE_SECTIONS) {
-    for (const { href, text } of listEntries(sectionSlice(html, id))) {
+    for (const { href, text, sources } of listEntries(sectionSlice(html, id))) {
       const host = hostOfUrl(href);
       if (!host || seenHost.has(host) || isBlockedHost(host)) continue;
       seenHost.add(host);
@@ -139,7 +144,7 @@ export function parseFmhySources(html: string): Frontside[] {
       // "2: timed out" tells nobody anything. Fall back to the domain.
       const named = text.replace(/\s+/g, ' ').trim();
       const usable = named.length >= 3 && !/^\d+$/.test(named);
-      found.push({ name: usable ? named : host, domain: host, searchPath: '/search/?q=' });
+      found.push({ name: usable ? named : host, domain: host, searchPath: '/search/?q=', sources });
     }
   }
   return found;

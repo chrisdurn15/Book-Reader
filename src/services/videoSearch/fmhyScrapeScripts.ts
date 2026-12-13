@@ -10,14 +10,16 @@ export type Frontside = { name: string; domain: string; searchPath: string; sour
 // count sits in the same line as the link.
 export const SOURCES_MARKDOWN_URL = 'https://raw.githubusercontent.com/fmhy/edit/main/docs/video.md';
 
-// The slice of Markdown between this "## Heading" and the next one.
+// The slice of Markdown between this "## Heading" and the next one. The headings carry a decorative
+// marker ("## ▷ Multi-Server"), so anything that is not a word may sit between the hashes and the name.
 function markdownSection(md: string, heading: string): string {
-  const re = new RegExp('^##\\s+' + heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$', 'im');
+  const name = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp('^##[^\\w\\n]*' + name + '\\b', 'im');
   const m = re.exec(md);
   if (!m) return '';
   const from = m.index + m[0].length;
   const rest = md.slice(from);
-  const next = rest.search(/^##\s+/m);
+  const next = rest.search(/^##[^\w\n]/m);
   return next >= 0 ? rest.slice(0, next) : rest;
 }
 

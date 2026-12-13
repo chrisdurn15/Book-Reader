@@ -973,29 +973,43 @@ export default function VideosScreen() {
 
   // ---------- player ----------
 
+  const many = !!playlist && playlist.tracks.length > 1;
+
   const playerBlock = nowPlaying && !webPage && !resolving && (
     <View style={{ backgroundColor: '#000' }}>
       <VideoView player={player} style={styles.video} fullscreenOptions={{ enable: true }} contentFit="contain" />
-      <View style={[styles.nowRow, { backgroundColor: vt.surface }]}>
-        <Text numberOfLines={1} style={{ flex: 1, color: vt.text, fontWeight: '600' }}>
-          {nowPlaying.title}
-        </Text>
-        <Pressable onPress={startParty} hitSlop={10} accessibilityRole="button" accessibilityLabel="Watch together">
-          <Text style={{ color: vt.accent, fontWeight: '700', fontSize: 14 }}>Watch together</Text>
-        </Pressable>
-        <Pressable onPress={stopPlaying} hitSlop={10}>
-          <Text style={{ color: vt.text, fontWeight: '700', fontSize: 16, marginLeft: 14 }}>Close</Text>
+      {/* What is playing on the left with the autoplay switch under it, and Close alone in the top right:
+          the one thing you reach for to get out sits in the corner where it is found without reading. */}
+      <View style={[styles.nowRow, { backgroundColor: vt.surface, alignItems: 'flex-start' }]}>
+        <View style={{ flex: 1 }}>
+          <Text numberOfLines={1} style={{ color: vt.text, fontWeight: '600' }}>
+            {nowPlaying.title}
+          </Text>
+          {many && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
+              <Text style={{ color: vt.muted, fontSize: 13, marginRight: 8 }}>Autoplay next</Text>
+              <Switch value={autoplay} onValueChange={toggleAutoplay} />
+            </View>
+          )}
+        </View>
+        <Pressable onPress={stopPlaying} hitSlop={12} accessibilityRole="button" accessibilityLabel="Close player">
+          <Text style={{ color: vt.text, fontWeight: '700', fontSize: 15 }}>✕</Text>
         </Pressable>
       </View>
-      {playlist && playlist.tracks.length > 1 && (
-        <View style={[styles.nowRow, { backgroundColor: vt.surface, paddingTop: 0 }]}>
-          <Text numberOfLines={1} style={{ flex: 1, color: vt.muted, fontSize: 13 }}>
-            {hasNext ? 'Next: ' + playlist.tracks[playlist.index + 1].title : 'Last episode'}
-          </Text>
-          <Text style={{ color: vt.text, fontSize: 13, fontWeight: '600' }}>Autoplay next</Text>
-          <Switch value={autoplay} onValueChange={toggleAutoplay} />
+      {/* The room's right-hand column: invite someone, and what follows this episode underneath it. */}
+      <View style={[styles.nowRow, { backgroundColor: vt.surface, paddingTop: 0, alignItems: 'flex-start' }]}>
+        <View style={{ flex: 1 }} />
+        <View style={{ alignItems: 'flex-end' }}>
+          <Pressable onPress={startParty} hitSlop={8} accessibilityRole="button" accessibilityLabel="Watch together">
+            <Text style={{ color: vt.accent, fontWeight: '700', fontSize: 14 }}>Watch together</Text>
+          </Pressable>
+          {many && (
+            <Text numberOfLines={1} style={{ color: vt.muted, fontSize: 12, marginTop: 4 }}>
+              {hasNext ? 'Next: ' + playlist.tracks[playlist.index + 1].title : 'Last episode'}
+            </Text>
+          )}
         </View>
-      )}
+      </View>
     </View>
   );
 

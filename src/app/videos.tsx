@@ -124,8 +124,8 @@ export default function VideosScreen() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [mode, setMode] = useState<SearchMode>("title");
-  const [source, setSource] = useState<VideoSource>('archive');
-  const [loading, setLoading] = useState(true);
+  const [source, setSource] = useState<VideoSource>('fmhy');
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const searchId = useRef(0);
 
@@ -449,11 +449,9 @@ export default function VideosScreen() {
     }
   }
 
-  // Show the most watched films until the person searches.
-  useEffect(() => {
-    void fetchResults(++searchId.current, '', 1, 'archive');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // Nothing is fetched until the person asks for something: opening this screen used to pull the
+  // Internet Archive's most-watched list on every launch, which is a large request nobody requested.
+  // Archive is searched when its source chip is chosen or a query is submitted, and not before.
 
   function selectTab(next: Tab) {
     if (next === tab) return;
@@ -464,9 +462,15 @@ export default function VideosScreen() {
 
   function selectSource(next: VideoSource) {
     setSource(next);
-    // Pass `next` through: setSource is async, so runSearch would otherwise still see the old source
-    // and silently re-run the previous search.
-    if (tab === 'search') void runSearch(query, 1, next);
+    if (tab !== 'search') return;
+    // Searching a source stays a decision: with a query in the box it runs that query there, and with
+    // an empty box it clears the list rather than pulling a catalogue nobody asked for.
+    if (query.trim()) void runSearch(query, 1, next);
+    else {
+      setResults([]);
+      setTotal(0);
+      setError('');
+    }
   }
 
   async function openItem(id: string) {
@@ -1020,6 +1024,17 @@ export default function VideosScreen() {
               ListHeaderComponent={
                 !query.trim() && results.length > 0 ? (
                   <Text style={[styles.label, { color: theme.muted }]}>MOST WATCHED</Text>
+                ) : undefined
+              }
+              ListEmptyComponent={
+                !loading ? (
+                  <Text style={{ color: theme.muted, textAlign: 'center', padding: 32 }}>
+                    {query.trim()
+                      ? 'Nothing found — try different words.'
+                      : source === 'archive'
+                        ? 'Search the Internet Archive for films and shows.'
+                        : 'Search for a film or show.'}
+                  </Text>
                 ) : undefined
               }
               ListFooterComponent={

@@ -1149,10 +1149,30 @@ export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream
     log('reusing captured stream ' + cached.url);
     return cached;
   }
-  // A catalogue episode: its own API answers with a stream and the duration that proves it is the
-  // episode, so nothing is captured and nothing is guessed.
+  // A catalogue episode. Its own API answers with a stream, but every `hakunaymatata` edge refuses that
+  // URL — 426 with a referer, 429 without — from this machine and from the phone alike. So the resolvers
+  // that serve the same catalogue from a different CDN are tried first: the TMDB id the item carries is
+  // what makes them reachable, and the catalogue's own URL is the last resort.
   if (isMovieBoxUrl(pageUrl)) {
     const parts = parseMovieBoxUrl(pageUrl);
+    const carried = /[?&]tmdb=(\d+)/i.exec(pageUrl);
+    const tmdbId = carried ? carried[1] : '';
+    if (parts && tmdbId) {
+      const api = await resolveByApi(tmdbId, parts.season, parts.episode).catch(() => null);
+      if (api) {
+        const out: ResolvedStream = { url: api.url, headers: api.headers };
+        log(
+          'resolved via ' +
+            api.provider +
+            ' for tmdb ' +
+            tmdbId +
+            (api.durationSeconds ? ' (' + Math.round(api.durationSeconds / 60) + ' min)' : ''),
+        );
+        resolvedStreams.set(pageUrl, out);
+        return out;
+      }
+      log('no catalogue provider answered for tmdb ' + tmdbId);
+    }
     if (parts) {
       const stream = await movieBoxPlay(parts.subjectId, parts.detailPath, parts.season, parts.episode).catch(() => null);
       if (stream) {

@@ -10,6 +10,7 @@ import {
   searchMovieBox,
 } from './videoSearch/moviebox';
 import { titleMatches } from './videoSearch/fmhyScrapeScripts';
+import { findTmdbId } from './videoSearch/tmdb';
 import { loadCommonsItem, searchCommons } from './videoSearch/commonswiki';
 
 export type VideoKind = 'movies' | 'tv';
@@ -282,9 +283,15 @@ export async function loadVideoItem(id: string, source: VideoSource = 'archive')
     if (!parts) throw new Error('That catalogue id is not usable.');
     const detail = await movieBoxDetail(parts.subjectId, parts.detailPath);
     if (!detail) throw new Error('The catalogue has no seasons for this title.');
+    // The catalogue carries no TMDB id, and the resolvers that have a reachable CDN only speak TMDB. One
+    // title lookup bridges it, and the id then travels in each episode URL so playback needs no context.
+    const tmdbId = await findTmdbId(detail.title || id, '', detail.seasons.length > 1 ? 'show' : 'movie').catch(
+      () => '',
+    );
     const episodes: Episode[] = [];
     for (const season of detail.seasons) {
       for (let n = 1; n <= season.episodes; n++) {
+        const page = movieBoxEpisodeUrl(parts.subjectId, parts.detailPath, season.season, n);
         episodes.push({
           key: 'mb:' + parts.subjectId + ':' + season.season + ':' + n,
           itemId: id,
@@ -292,7 +299,7 @@ export async function loadVideoItem(id: string, source: VideoSource = 'archive')
           title: 'Episode ' + n,
           season: season.season,
           episode: n,
-          url: movieBoxEpisodeUrl(parts.subjectId, parts.detailPath, season.season, n),
+          url: tmdbId ? page + '&tmdb=' + tmdbId : page,
           size: null,
           seconds: null,
           needsStream: true,

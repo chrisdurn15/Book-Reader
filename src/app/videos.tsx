@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, BackHandler, FlatList, Image, Modal, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useEventListener } from 'expo';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
-import { THEMES, type ThemeKey } from '../constants/readerThemes';
+import { videoTheme } from '../constants/videoTheme';
 import { avoidStreamHost, forgetStream, resolveStream, type ResolvedStream } from '../services/videoSearch/playback';
 import { noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
 import { openDeck, type Deck, type DeckItem } from '../services/decks';
@@ -133,12 +133,30 @@ function epLabel(season: number | null, episode: number | null): string {
   return '';
 }
 
+/**
+ * An episode's release date, absolute: "15 Feb 1988". A relative "36 years ago" is noise in an episode
+ * list, and the exact day is what distinguishes a special from a regular episode.
+ */
+function shortDate(value: string | undefined): string {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  const parsed = new Date(raw.length === 4 ? raw + '-01-01' : raw);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  try {
+    return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }).format(parsed);
+  } catch {
+    return raw;
+  }
+}
+
 // Archive and Commons links point straight at a media file, which the native player can open.
 // Frontside links are player/embed pages with no media extension: those run in a browser.
 
 export default function VideosScreen() {
-  const params = useLocalSearchParams<{ theme?: string }>();
-  const theme = THEMES[(params.theme as ThemeKey) in THEMES ? (params.theme as ThemeKey) : 'paper'];
+  
+  // Everything that is actually video — the stage, the cards, the artwork — uses the Videos template,
+  // because a beige field is a paper metaphor and it mutes a poster.
+  const vt = videoTheme();
   const insets = useSafeAreaInsets();
 
   const [tab, setTab] = useState<Tab>('search');
@@ -727,9 +745,15 @@ export default function VideosScreen() {
       <Pressable
         onPress={onPress}
         hitSlop={6}
-        style={[styles.smallBtn, primary ? { backgroundColor: theme.text } : { backgroundColor: theme.bar, borderColor: theme.muted + '55', borderWidth: 1 }]}
+        style={[
+          styles.smallBtn,
+          // The accent is the only warmth on the stage, and it is reserved for the action that matters.
+          primary
+            ? { backgroundColor: vt.accent }
+            : { backgroundColor: vt.surface, borderColor: vt.hairline, borderWidth: 1 },
+        ]}
       >
-        <Text style={{ color: primary ? theme.bg : theme.text, fontWeight: '700', fontSize: 13 }}>{label}</Text>
+        <Text style={{ color: primary ? vt.accentInk : vt.text, fontWeight: '700', fontSize: 13 }}>{label}</Text>
       </Pressable>
     );
   }
@@ -740,13 +764,13 @@ export default function VideosScreen() {
     if (!isDirectMediaUrl(ep.url)) {
       return smallButton('▶ Play', () => playEpisode(ep), !(nowPlaying?.key === ep.key));
     }
-    if (savedByKey.has(ep.key)) return <Text style={{ color: theme.muted, fontSize: 13, fontWeight: '700' }}>Saved</Text>;
+    if (savedByKey.has(ep.key)) return <Text style={{ color: vt.muted, fontSize: 13, fontWeight: '700' }}>Saved</Text>;
     const st = dl[ep.key];
     if (st && st.error) return smallButton('Retry', () => queueDownloads([ep], item ? item.title : ''));
     if (st && st.pct < 100) {
       return (
         <Pressable onPress={() => void cancelDownload(ep.key)} hitSlop={6}>
-          <Text style={{ color: theme.muted, fontSize: 13, fontWeight: '700' }}>{st.queued ? 'Queued ✕' : st.pct + '% ✕'}</Text>
+          <Text style={{ color: vt.muted, fontSize: 13, fontWeight: '700' }}>{st.queued ? 'Queued ✕' : st.pct + '% ✕'}</Text>
         </Pressable>
       );
     }
@@ -758,20 +782,20 @@ export default function VideosScreen() {
   const playerBlock = nowPlaying && !webPage && !resolving && (
     <View style={{ backgroundColor: '#000' }}>
       <VideoView player={player} style={styles.video} fullscreenOptions={{ enable: true }} contentFit="contain" />
-      <View style={[styles.nowRow, { backgroundColor: theme.bar }]}>
-        <Text numberOfLines={1} style={{ flex: 1, color: theme.text, fontWeight: '600' }}>
+      <View style={[styles.nowRow, { backgroundColor: vt.surface }]}>
+        <Text numberOfLines={1} style={{ flex: 1, color: vt.text, fontWeight: '600' }}>
           {nowPlaying.title}
         </Text>
         <Pressable onPress={stopPlaying} hitSlop={10}>
-          <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16 }}>Close</Text>
+          <Text style={{ color: vt.text, fontWeight: '700', fontSize: 16 }}>Close</Text>
         </Pressable>
       </View>
       {playlist && playlist.tracks.length > 1 && (
-        <View style={[styles.nowRow, { backgroundColor: theme.bar, paddingTop: 0 }]}>
-          <Text numberOfLines={1} style={{ flex: 1, color: theme.muted, fontSize: 13 }}>
+        <View style={[styles.nowRow, { backgroundColor: vt.surface, paddingTop: 0 }]}>
+          <Text numberOfLines={1} style={{ flex: 1, color: vt.muted, fontSize: 13 }}>
             {hasNext ? 'Next: ' + playlist.tracks[playlist.index + 1].title : 'Last episode'}
           </Text>
-          <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Autoplay next</Text>
+          <Text style={{ color: vt.text, fontSize: 13, fontWeight: '600' }}>Autoplay next</Text>
           <Switch value={autoplay} onValueChange={toggleAutoplay} />
         </View>
       )}
@@ -780,16 +804,16 @@ export default function VideosScreen() {
 
   // Shown in the player's place while a site's player page is being read for its stream.
   const resolvingBlock = !!resolving && (
-    <View style={[styles.resolvingRow, { backgroundColor: theme.bar, borderColor: theme.muted + '33' }]}>
-      <ActivityIndicator color={theme.muted} size="small" />
+    <View style={[styles.resolvingRow, { backgroundColor: vt.surface, borderColor: vt.hairline }]}>
+      <ActivityIndicator color={vt.muted} size="small" />
       <View style={{ flex: 1 }}>
-        <Text numberOfLines={1} style={{ color: theme.text, fontWeight: '600' }}>
+        <Text numberOfLines={1} style={{ color: vt.text, fontWeight: '600' }}>
           {resolving}
         </Text>
-        <Text style={{ color: theme.muted, fontSize: 13 }}>Finding the stream…</Text>
+        <Text style={{ color: vt.muted, fontSize: 13 }}>Finding the stream…</Text>
       </View>
       <Pressable onPress={stopPlaying} hitSlop={10}>
-        <Text style={{ color: theme.text, fontWeight: '700' }}>Stop</Text>
+        <Text style={{ color: vt.text, fontWeight: '700' }}>Stop</Text>
       </Pressable>
     </View>
   );
@@ -822,20 +846,20 @@ export default function VideosScreen() {
       .join(' · ');
     return (
       <Pressable key={entry.id} onPress={() => void openItem(entry.id)} style={{ width: '48%', marginBottom: 16 }}>
-        <View style={[styles.deckArt, { backgroundColor: theme.bar }]}>
+        <View style={[styles.deckArt, { backgroundColor: vt.surface }]}>
           {entry.poster ? (
             <Image source={{ uri: entry.poster }} style={{ width: '100%', height: '100%' }} />
           ) : (
-            <Text style={{ color: theme.muted, fontWeight: '800', fontSize: 26 }}>
+            <Text style={{ color: vt.muted, fontWeight: '800', fontSize: 26 }}>
               {entry.title.slice(0, 2).toUpperCase()}
             </Text>
           )}
         </View>
-        <Text numberOfLines={2} style={{ color: theme.text, fontWeight: '600', fontSize: 13, marginTop: 6 }}>
+        <Text numberOfLines={2} style={{ color: vt.text, fontWeight: '600', fontSize: 13, marginTop: 6 }}>
           {entry.title}
         </Text>
         {!!sub && (
-          <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 12 }}>
+          <Text numberOfLines={1} style={{ color: vt.muted, fontSize: 12 }}>
             {sub}
           </Text>
         )}
@@ -847,10 +871,10 @@ export default function VideosScreen() {
     if (deckLoading) {
       return (
         <View style={{ paddingHorizontal: 18 }}>
-          <View style={[styles.deckArt, { backgroundColor: theme.bar, height: 16, width: 140 }]} />
+          <View style={[styles.deckArt, { backgroundColor: vt.surface, height: 16, width: 140 }]} />
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 14 }}>
             {Array.from({ length: 6 }).map((_, i) => (
-              <View key={i} style={[styles.deckArt, { backgroundColor: theme.bar, width: '48%', marginBottom: 16 }]} />
+              <View key={i} style={[styles.deckArt, { backgroundColor: vt.surface, width: '48%', marginBottom: 16 }]} />
             ))}
           </View>
         </View>
@@ -858,7 +882,7 @@ export default function VideosScreen() {
     }
     if (!deck) {
       return (
-        <Text style={{ color: theme.muted, textAlign: 'center', padding: 32 }}>
+        <Text style={{ color: vt.muted, textAlign: 'center', padding: 32 }}>
           Couldn&apos;t load this list — tap ⟳ for another.
         </Text>
       );
@@ -866,18 +890,18 @@ export default function VideosScreen() {
     return (
       <View style={{ paddingHorizontal: 18 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-          <Text style={[styles.label, { color: theme.muted, flex: 1 }]} numberOfLines={1}>
+          <Text style={[styles.label, { color: vt.muted, flex: 1 }]} numberOfLines={1}>
             {(deck.label + ' · ' + deck.source).toUpperCase()}
           </Text>
           <Pressable onPress={() => void shuffleDeck()} hitSlop={10} accessibilityLabel="Show another list">
-            <Text style={{ color: theme.muted, fontSize: 20 }}>⟳</Text>
+            <Text style={{ color: vt.muted, fontSize: 20 }}>⟳</Text>
           </Pressable>
         </View>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>
           {deck.items.map(deckCard)}
         </View>
         {deck.stale ? (
-          <Text style={{ color: theme.muted, fontSize: 12, textAlign: 'center', marginBottom: 8 }}>
+          <Text style={{ color: vt.muted, fontSize: 12, textAlign: 'center', marginBottom: 8 }}>
             Showing an older list.
           </Text>
         ) : null}
@@ -900,20 +924,20 @@ export default function VideosScreen() {
           {!!it.thumb && (
             <Image
               source={{ uri: it.thumb }}
-              style={{ width: 84, height: 126, borderRadius: 8, backgroundColor: theme.bar }}
+              style={{ width: 84, height: 126, borderRadius: 8, backgroundColor: vt.surface }}
               resizeMode="cover"
             />
           )}
           <View style={{ flex: 1 }}>
-            <Text style={[styles.itemTitle, { color: theme.text }]}>{it.title}</Text>
-            <Text style={{ color: theme.muted, marginTop: 4 }}>
+            <Text style={[styles.itemTitle, { color: vt.text }]}>{it.title}</Text>
+            <Text style={{ color: vt.muted, marginTop: 4 }}>
               {[it.year, it.publicDomain ? 'Public domain' : '', single ? formatDuration(single.seconds) : it.episodes.length + ' videos']
                 .filter(Boolean)
                 .join(' · ')}
             </Text>
             {!!it.description && (
               <Pressable onPress={() => setDescOpen((o) => !o)}>
-                <Text numberOfLines={descOpen ? undefined : 4} style={{ color: theme.text, marginTop: 10, lineHeight: 20 }}>
+                <Text numberOfLines={descOpen ? undefined : 4} style={{ color: vt.text, marginTop: 10, lineHeight: 20 }}>
                   {it.description}
                 </Text>
               </Pressable>
@@ -925,7 +949,7 @@ export default function VideosScreen() {
             <>
               {smallButton('Play', () => playEpisode(single), true)}
               {isDirectMediaUrl(single.url) ? downloadControl(single) : null}
-              {!!single.size && <Text style={{ color: theme.muted, alignSelf: 'center' }}>{formatSize(single.size)}</Text>}
+              {!!single.size && <Text style={{ color: vt.muted, alignSelf: 'center' }}>{formatSize(single.size)}</Text>}
             </>
           ) : direct.length > 0 ? (
             smallButton('Download all' + (allBytes ? ' (' + formatSize(allBytes) + ')' : ''), () => confirmDownload(direct, 'Download all'))
@@ -933,7 +957,7 @@ export default function VideosScreen() {
         </View>
         {others.length > 0 && (
           <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
-            <Text style={{ color: theme.muted, fontSize: 13 }}>Also on</Text>
+            <Text style={{ color: vt.muted, fontSize: 13 }}>Also on</Text>
             {others.map((r) => (
               <Pressable
                 key={r.id}
@@ -941,9 +965,9 @@ export default function VideosScreen() {
                   closeItem();
                   void openItem(r.id);
                 }}
-                style={[styles.chip, { backgroundColor: theme.bar, borderColor: theme.muted + '55' }]}
+                style={[styles.chip, { backgroundColor: vt.surface, borderColor: vt.hairline }]}
               >
-                <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>{r.source || 'source'}</Text>
+                <Text style={{ color: vt.text, fontWeight: '700', fontSize: 13 }}>{r.source || 'source'}</Text>
               </Pressable>
             ))}
           </View>
@@ -957,8 +981,8 @@ export default function VideosScreen() {
       const bytes = row.eps.reduce((n, e) => n + (e.size ?? 0), 0);
       const label = row.season == null ? 'Other videos' : 'Season ' + row.season;
       return (
-        <View style={[styles.seasonRow, { borderColor: theme.muted + '33' }]}>
-          <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16, flex: 1 }}>{label}</Text>
+        <View style={[styles.seasonRow, { borderColor: vt.hairline }]}>
+          <Text style={{ color: vt.text, fontWeight: '700', fontSize: 16, flex: 1 }}>{label}</Text>
           {row.eps.some((e) => isDirectMediaUrl(e.url))
             ? smallButton('Download season' + (bytes ? ' (' + formatSize(bytes) + ')' : ''), () => confirmDownload(row.eps, 'Download ' + label))
             : null}
@@ -967,15 +991,37 @@ export default function VideosScreen() {
     }
     const ep = row.ep;
     const playing = nowPlaying?.key === ep.key;
+    // The row is a card: a 16:9 still, the season/episode in the accent, then date · runtime · score, then
+    // two lines of synopsis when there is one. A missing still falls back to the show's poster, so the list
+    // never shows a grey hole.
+    const still = ep.still || item?.thumb || '';
+    const meta = [shortDate(ep.airDate), formatDuration(ep.seconds), formatSize(ep.size)].filter(Boolean).join(' · ');
     return (
-      <Pressable onPress={() => playEpisode(ep)} style={[styles.epRow, { borderColor: theme.muted + '22' }]}>
-        <View style={{ flex: 1, paddingRight: 10 }}>
-          <Text numberOfLines={2} style={{ color: theme.text, fontWeight: playing ? '800' : '600', fontSize: 15 }}>
+      <Pressable
+        onPress={() => playEpisode(ep)}
+        style={[styles.epCard, { backgroundColor: vt.surface, borderColor: vt.hairline }]}
+      >
+        <View style={[styles.epStill, { backgroundColor: vt.surfaceAlt }]}>
+          {still ? (
+            <Image source={{ uri: still }} style={{ width: '100%', height: '100%' }} />
+          ) : (
+            <Text style={{ color: vt.muted, fontSize: 18 }}>▶</Text>
+          )}
+        </View>
+        <View style={{ flex: 1, paddingRight: 8 }}>
+          <Text numberOfLines={2} style={{ color: vt.text, fontWeight: playing ? '800' : '600', fontSize: 15 }}>
             {(playing ? '▶ ' : '') + [epLabel(ep.season, ep.episode), ep.title].filter(Boolean).join(' · ')}
           </Text>
-          <Text style={{ color: theme.muted, fontSize: 13, marginTop: 2 }}>
-            {[formatDuration(ep.seconds), formatSize(ep.size)].filter(Boolean).join(' · ')}
-          </Text>
+          {!!meta && (
+            <Text numberOfLines={1} style={{ color: vt.muted, fontSize: 12, marginTop: 3 }}>
+              {meta}
+            </Text>
+          )}
+          {!!ep.overview && (
+            <Text numberOfLines={2} style={{ color: vt.dim, fontSize: 13, marginTop: 4, lineHeight: 17 }}>
+              {ep.overview}
+            </Text>
+          )}
         </View>
         {downloadControl(ep)}
       </Pressable>
@@ -987,12 +1033,12 @@ export default function VideosScreen() {
   function renderSaved({ item: v }: { item: SavedVideo }) {
     const playing = nowPlaying?.key === v.key;
     return (
-      <Pressable onPress={() => playSaved(v)} style={[styles.epRow, { borderColor: theme.muted + '22' }]}>
+      <Pressable onPress={() => playSaved(v)} style={[styles.epRow, { borderColor: vt.hairline }]}>
         <View style={{ flex: 1, paddingRight: 10 }}>
-          <Text numberOfLines={2} style={{ color: theme.text, fontWeight: playing ? '800' : '600', fontSize: 15 }}>
+          <Text numberOfLines={2} style={{ color: vt.text, fontWeight: playing ? '800' : '600', fontSize: 15 }}>
             {(playing ? '▶ ' : '') + [epLabel(v.season, v.episode), v.title].filter(Boolean).join(' · ')}
           </Text>
-          <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 13, marginTop: 2 }}>
+          <Text numberOfLines={1} style={{ color: vt.muted, fontSize: 13, marginTop: 2 }}>
             {[v.itemTitle !== v.title ? v.itemTitle : '', formatSize(v.size)].filter(Boolean).join(' · ')}
           </Text>
         </View>
@@ -1008,12 +1054,12 @@ export default function VideosScreen() {
   const showingItem = item || itemLoading || itemError;
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.bg, paddingTop: insets.top }}>
+    <View style={{ flex: 1, backgroundColor: vt.bg, paddingTop: insets.top }}>
       <View style={styles.header}>
         <Pressable onPress={() => (showingItem ? closeItem() : router.back())} hitSlop={12}>
-          <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>‹ {showingItem ? 'Results' : 'Books'}</Text>
+          <Text style={{ color: vt.text, fontSize: 16, fontWeight: '600' }}>‹ {showingItem ? 'Results' : 'Books'}</Text>
         </Pressable>
-        <Text style={{ color: theme.text, fontSize: 18, fontWeight: '700' }}>Movies & TV</Text>
+        <Text style={{ color: vt.text, fontSize: 18, fontWeight: '700' }}>Movies & TV</Text>
         <View style={{ width: 60 }} />
       </View>
 
@@ -1023,11 +1069,11 @@ export default function VideosScreen() {
       {showingItem ? (
         itemLoading ? (
           <View style={styles.center}>
-            <ActivityIndicator color={theme.muted} />
+            <ActivityIndicator color={vt.muted} />
           </View>
         ) : itemError ? (
           <View style={styles.center}>
-            <Text style={{ color: theme.muted, textAlign: 'center' }}>{itemError}</Text>
+            <Text style={{ color: vt.muted, textAlign: 'center' }}>{itemError}</Text>
           </View>
         ) : (
           <FlatList
@@ -1035,7 +1081,7 @@ export default function VideosScreen() {
             keyExtractor={(r, i) => (r.type === 'ep' ? r.ep.key : 'season-' + r.season + '-' + i)}
             renderItem={renderRow}
             ListHeaderComponent={item ? itemHeader(item) : undefined}
-            extraData={[dl, saved, nowPlaying, descOpen, theme]}
+            extraData={[dl, saved, nowPlaying, descOpen, vt]}
             contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
           />
         )
@@ -1048,7 +1094,7 @@ export default function VideosScreen() {
               <View
                 style={[
                   styles.searchBar,
-                  { backgroundColor: theme.bar, borderColor: theme.muted + '55' },
+                  { backgroundColor: vt.surface, borderColor: vt.hairline },
                 ]}
               >
                 <TextInput
@@ -1056,13 +1102,13 @@ export default function VideosScreen() {
                   onChangeText={setQuery}
                   onSubmitEditing={() => void runSearch(query)}
                   placeholder={PLACEHOLDERS[source] ?? 'Search movies & shows'}
-                  placeholderTextColor={theme.muted}
+                  placeholderTextColor={vt.muted}
                   returnKeyType="search"
                   autoCorrect={false}
-                  style={[styles.searchInput, { color: theme.text }]}
+                  style={[styles.searchInput, { color: vt.text }]}
                 />
                 <Pressable onPress={() => setPickerOpen(true)} hitSlop={8} style={styles.searchDir}>
-                  <Text numberOfLines={1} style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>
+                  <Text numberOfLines={1} style={{ color: vt.text, fontWeight: '700', fontSize: 13 }}>
                     {DIRECTORY_LABEL[source] ?? 'TMDB'} ▾
                   </Text>
                 </Pressable>
@@ -1071,7 +1117,7 @@ export default function VideosScreen() {
             {/* One quiet link, not a row of chips: the downloads. */}
             <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 10 }}>
               <Pressable onPress={() => selectTab(tab === 'saved' ? 'search' : 'saved')} hitSlop={8}>
-                <Text style={{ color: theme.muted, fontSize: 13 }}>
+                <Text style={{ color: vt.muted, fontSize: 13 }}>
                   {tab === 'saved' ? '‹ Back to search' : 'Downloads' + (saved.length ? ' (' + saved.length + ')' : '')}
                 </Text>
               </Pressable>
@@ -1082,10 +1128,10 @@ export default function VideosScreen() {
           <Modal visible={pickerOpen} transparent animationType="fade" onRequestClose={() => setPickerOpen(false)}>
             <Pressable style={styles.sheetBackdrop} onPress={() => setPickerOpen(false)}>
               <Pressable
-                style={[styles.sheet, { backgroundColor: theme.bg, borderColor: theme.muted + '33' }]}
+                style={[styles.sheet, { backgroundColor: vt.bg, borderColor: vt.hairline }]}
                 onPress={() => {}}
               >
-                <Text style={[styles.label, { color: theme.muted }]}>SEARCH IN</Text>
+                <Text style={[styles.label, { color: vt.muted }]}>SEARCH IN</Text>
                 {DIRECTORIES.map((entry) => {
                   const active = source === entry.key;
                   return (
@@ -1095,15 +1141,15 @@ export default function VideosScreen() {
                         setPickerOpen(false);
                         selectSource(entry.key);
                       }}
-                      style={[styles.sheetRow, { borderColor: theme.muted + '22' }]}
+                      style={[styles.sheetRow, { borderColor: vt.hairline }]}
                     >
                       <View style={{ flex: 1 }}>
-                        <Text style={{ color: theme.text, fontWeight: active ? '800' : '600', fontSize: 15 }}>
+                        <Text style={{ color: vt.text, fontWeight: active ? '800' : '600', fontSize: 15 }}>
                           {entry.label}
                         </Text>
-                        <Text style={{ color: theme.muted, fontSize: 12, marginTop: 2 }}>{entry.hint}</Text>
+                        <Text style={{ color: vt.muted, fontSize: 12, marginTop: 2 }}>{entry.hint}</Text>
                       </View>
-                      {active ? <Text style={{ color: theme.text, fontSize: 15 }}>✓</Text> : null}
+                      {active ? <Text style={{ color: vt.text, fontSize: 15 }}>✓</Text> : null}
                     </Pressable>
                   );
                 })}
@@ -1116,10 +1162,10 @@ export default function VideosScreen() {
               data={saved}
               keyExtractor={(v) => v.key}
               renderItem={renderSaved}
-              extraData={[nowPlaying, theme]}
+              extraData={[nowPlaying, vt]}
               contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
               ListEmptyComponent={
-                <Text style={{ color: theme.muted, textAlign: 'center', padding: 32 }}>
+                <Text style={{ color: vt.muted, textAlign: 'center', padding: 32 }}>
                   {activeDownloads ? 'Downloading ' + activeDownloads + ' video(s)…' : 'Videos you download appear here and play without internet.'}
                 </Text>
               }
@@ -1136,29 +1182,29 @@ export default function VideosScreen() {
               }}
               renderItem={({ item: row }) =>
                 row.type === 'site' ? (
-                  <View style={[styles.siteHeader, { borderColor: theme.muted + '33' }]}>
-                    <Text numberOfLines={1} style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>
+                  <View style={[styles.siteHeader, { borderColor: vt.hairline }]}>
+                    <Text numberOfLines={1} style={{ color: vt.text, fontWeight: '700', fontSize: 13 }}>
                       {row.name}
                     </Text>
-                    <Text style={{ color: theme.muted, fontSize: 12 }}>
+                    <Text style={{ color: vt.muted, fontSize: 12 }}>
                       {row.count === 1 ? '1 result' : row.count + ' results'}
                     </Text>
                   </View>
                 ) : (
                   <Pressable
                     onPress={() => void openItem(row.r.id)}
-                    style={[styles.resultRow, { borderColor: theme.muted + '22' }]}
+                    style={[styles.resultRow, { borderColor: vt.hairline }]}
                   >
                     <Image
                       source={row.r.thumb ? { uri: row.r.thumb } : undefined}
-                      style={[styles.thumb, { backgroundColor: theme.bar }]}
+                      style={[styles.thumb, { backgroundColor: vt.surface }]}
                       resizeMode="cover"
                     />
                     <View style={{ flex: 1 }}>
-                      <Text numberOfLines={2} style={{ color: theme.text, fontWeight: '600', fontSize: 15 }}>
+                      <Text numberOfLines={2} style={{ color: vt.text, fontWeight: '600', fontSize: 15 }}>
                         {row.r.title}
                       </Text>
-                      <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 13, marginTop: 3 }}>
+                      <Text numberOfLines={1} style={{ color: vt.muted, fontSize: 13, marginTop: 3 }}>
                         {[
                           row.r.kind === 'show' ? 'Show' : row.r.kind === 'movie' ? 'Film' : '',
                           row.r.year,
@@ -1174,7 +1220,7 @@ export default function VideosScreen() {
               }
               ListHeaderComponent={
                 !query.trim() && results.length > 0 ? (
-                  <Text style={[styles.label, { color: theme.muted }]}>MOST WATCHED</Text>
+                  <Text style={[styles.label, { color: vt.muted }]}>MOST WATCHED</Text>
                 ) : undefined
               }
               ListEmptyComponent={
@@ -1184,7 +1230,7 @@ export default function VideosScreen() {
                   !query.trim() && results.length === 0 ? (
                     deckBlock()
                   ) : (
-                    <Text style={{ color: theme.muted, textAlign: 'center', padding: 32 }}>
+                    <Text style={{ color: vt.muted, textAlign: 'center', padding: 32 }}>
                       {query.trim()
                         ? 'Nothing found — try different words.'
                         : source === 'archive'
@@ -1196,9 +1242,9 @@ export default function VideosScreen() {
               }
               ListFooterComponent={
                 loading ? (
-                  <ActivityIndicator color={theme.muted} style={{ margin: 24 }} />
+                  <ActivityIndicator color={vt.muted} style={{ margin: 24 }} />
                 ) : error ? (
-                  <Text style={{ color: theme.muted, textAlign: 'center', padding: 24 }}>{error}</Text>
+                  <Text style={{ color: vt.muted, textAlign: 'center', padding: 24 }}>{error}</Text>
                 ) : undefined
               }
             />
@@ -1208,24 +1254,24 @@ export default function VideosScreen() {
 
       {webPage ? (
         <View style={styles.webOverlay}>
-          <View style={[styles.webHeader, { backgroundColor: theme.bar }]}>
-            <Text numberOfLines={1} style={{ flex: 1, color: theme.text, fontWeight: '600' }}>
+          <View style={[styles.webHeader, { backgroundColor: vt.surface }]}>
+            <Text numberOfLines={1} style={{ flex: 1, color: vt.text, fontWeight: '600' }}>
               {nowPlaying ? nowPlaying.title : 'Video'}
             </Text>
             {webState === 'loading' ? (
-              <Text style={{ color: theme.muted, fontSize: 12 }}>Loading…</Text>
+              <Text style={{ color: vt.muted, fontSize: 12 }}>Loading…</Text>
             ) : webState === 'verify' ? (
-              <Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>Tick the check ✓</Text>
+              <Text style={{ color: vt.text, fontSize: 12, fontWeight: '700' }}>Tick the check ✓</Text>
             ) : webState === 'stalled' ? (
-              <Text style={{ color: theme.muted, fontSize: 12 }}>No source started</Text>
+              <Text style={{ color: vt.muted, fontSize: 12 }}>No source started</Text>
             ) : null}
             {hasNext ? (
               <Pressable onPress={() => playNextSource()} hitSlop={10}>
-                <Text style={{ color: theme.text, fontWeight: '600', fontSize: 13 }}>Next source</Text>
+                <Text style={{ color: vt.text, fontWeight: '600', fontSize: 13 }}>Next source</Text>
               </Pressable>
             ) : null}
             <Pressable onPress={stopPlaying} hitSlop={10}>
-              <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16 }}>Close</Text>
+              <Text style={{ color: vt.text, fontWeight: '700', fontSize: 16 }}>Close</Text>
             </Pressable>
           </View>
           <WebView
@@ -1274,6 +1320,9 @@ const styles = StyleSheet.create({
   sheetRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   label: { fontSize: 12, fontWeight: '700', letterSpacing: 1, marginTop: 12, marginBottom: 4, paddingHorizontal: 18 },
   resultRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  // An episode card: still + text + download control, with the hairline that makes it read as an object.
+  epCard: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 18, marginBottom: 10, padding: 10, borderRadius: 16, borderWidth: 1 },
+  epStill: { width: 96, height: 54, borderRadius: 10, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', marginRight: 12 },
   thumb: { width: 88, height: 62, borderRadius: 6 },
   // A deck tile: 2:3 poster, two columns, so a 20-item deck is one screen-and-a-half of scrolling.
   deckArt: { width: '100%', aspectRatio: 2 / 3, borderRadius: 10, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },

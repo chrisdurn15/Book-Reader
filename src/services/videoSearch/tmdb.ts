@@ -25,7 +25,17 @@ export type TmdbTitle = {
 };
 
 export type TmdbSeason = { season: number; episodes: number };
-export type TmdbEpisode = { season: number; episode: number; name: string; runtime: number };
+export type TmdbEpisode = {
+  season: number;
+  episode: number;
+  name: string;
+  runtime: number;
+  // The three fields that make an episode row a card rather than a line of text.
+  still: string;
+  airDate: string;
+  overview: string;
+  rating: string;
+};
 
 async function getJson(path: string): Promise<any> {
   const controller = new AbortController();
@@ -92,7 +102,7 @@ export async function tmdbSeasons(id: string): Promise<TmdbSeason[]> {
   return seasons;
 }
 
-/** Every episode of a show, with the names and runtimes TMDB holds. One request per season, in parallel. */
+/** Every episode of a show, with the names, runtimes, stills and air dates TMDB holds. */
 export async function tmdbEpisodes(id: string): Promise<TmdbEpisode[]> {
   const seasons = await tmdbSeasons(id);
   if (seasons.length === 0) return [];
@@ -108,6 +118,11 @@ export async function tmdbEpisodes(id: string): Promise<TmdbEpisode[]> {
           episode: number,
           name: String(ep?.name ?? '').trim(),
           runtime: Number(ep?.runtime) || 0,
+          // w300 is ~20–40 KB: enough for a 96 pt still, small enough that a season is ~400 KB.
+          still: ep?.still_path ? 'https://image.tmdb.org/t/p/w300' + ep.still_path : '',
+          airDate: String(ep?.air_date ?? ''),
+          overview: String(ep?.overview ?? ''),
+          rating: ep?.vote_average ? Number(ep.vote_average).toFixed(1) : '',
         });
       }
       return out;

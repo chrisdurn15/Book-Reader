@@ -50,6 +50,10 @@ export type Episode = {
   // `url` is a player page rather than a media file: the stream has to be read out of it before the
   // app's own player can open it. The catalogue and TMDB rows produce these.
   needsStream?: boolean;
+  // Per-episode artwork and date, when the catalogue knows them: an episode row is a card, not a line.
+  still?: string;
+  airDate?: string;
+  overview?: string;
 };
 
 export type VideoItem = {
@@ -361,6 +365,9 @@ export async function loadVideoItem(id: string, source: VideoSource = 'archive')
           size: null,
           seconds: ep.runtime ? ep.runtime * 60 : null,
           needsStream: true,
+          still: ep.still,
+          airDate: ep.airDate,
+          overview: ep.overview,
         });
       }
     } else {
@@ -375,6 +382,9 @@ export async function loadVideoItem(id: string, source: VideoSource = 'archive')
         size: null,
         seconds: null,
         needsStream: true,
+        still: info?.poster || '',
+        airDate: info?.year || '',
+        overview: info?.overview || '',
       });
     }
     if (episodes.length === 0) throw new Error('TMDB has no episodes for this title.');

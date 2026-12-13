@@ -169,11 +169,31 @@ publishes and subscribes.
   can leak it.
 - **Cap**: 8. Above that the heartbeats and the "wait for me" negotiation get noisy, and a public broker
   topic becomes a crowd.
-- **Control**: two modes — **host controls** (default: whoever created the room; their play/pause/seek is
-  authoritative) and **anyone controls** (last action wins, decided by `seq`). Show which mode is active;
-  guessing it is what makes other apps' parties infuriating.
-- **The leader is a role, not a person**: if the host's app is backgrounded for 30 s, the party promotes the
-  longest-present participant, so the room never freezes on a dead phone.
+- **Control is shared — decided.** Play, pause and seek from **anyone** apply to everyone; there is no
+  host-only mode by default. That is what makes it feel like sitting in the same room: if B pauses to answer
+  the door, A's film pauses too. The "leader" in §6 is therefore **whoever acted last**, not a permanent
+  role, and `seq` decides between simultaneous presses. Say who did it ("Sam paused") instead of letting the
+  picture stop unexplained.
+- **The leader is a role, not a person**: if the last actor's app is backgrounded for 30 s, the next
+  longest-present participant takes over the heartbeats, so the room never freezes on a dead phone.
+- **Auto-play on join — decided.** A guest who joins while the room is playing starts playing too, after
+  sync, behind a **3-second cancellable countdown** ("Starting at 12:04 · Cancel"); a guest joining a paused
+  room lands paused. The countdown exists because a film silently jumping twelve minutes in is worse than a
+  pause.
+
+### 4.1 Room lifetime: the creator ends it, or it decays — never indefinite
+
+The link is reusable while the room exists, and the room exists on two conditions:
+
+| | Rule |
+| --- | --- |
+| **Hard close** | Only the creator can publish `close`. Everyone sees "The host ended the party", playback continues locally, and every old link now answers "that party has ended". |
+| **Natural death** | No server means nothing to keep alive: when the last participant stops sending heartbeats (18 s), the room is gone. A link opened afterwards gets the same "ended" answer, plus a button to **start a fresh party from the same intent**. |
+| **Bounded validity** | The room also carries `expiresAt` from creation (12 h). After it, joins are refused even if someone is still connected — the creator cannot leave a link valid forever by accident. |
+| **Creator leaves without closing** | The room keeps going for everyone else (control is shared, nobody needs the creator), but it stops accepting **new** joins 10 minutes after the creator was last seen. That is the honest middle: the people already watching are not thrown out, and the link does not outlive its owner's attention. |
+
+So an invite is a **session**, not a permanent resource: reusable by the same group for its whole life,
+invalidated at once by closing, by emptiness, by expiry, or by the creator walking away.
 
 ---
 
@@ -187,7 +207,8 @@ B taps the link (or pastes the code)
 B's app: joins the topic, sends hello, receives full state
 B resolves the intent locally  →  "Getting it ready…"  →  seeks to 12:04 + elapsed
 B's roster shows two people; A's roster shows two people
-Either presses play → both play, within 300 ms
+B lands with a 3 s countdown ("Starting at 12:04 · Cancel") then plays with A
+Either presses pause → **both** pause, within 300 ms, and the other sees "Sam paused"
 ```
 
 If B's resolver fails (a 429, or their network is refused by the CDN): B stays in the room, says *"my side
@@ -201,14 +222,17 @@ that is the single most important behaviour, because on different networks it wi
 | Message | Fields | Sent by |
 | --- | --- | --- |
 | `hello` | `id`, `name?`, `v` | joiner |
-| `state` | `intent`, `position`, `playing`, `at`, `seq`, `host`, `mode` | leader, on change + every 2 s |
+| `state` | `intent`, `position`, `playing`, `at`, `seq`, `actor`, `expiresAt` | anyone who changes something, plus every 2 s from the last actor |
 | `ping` / `pong` | `t0` / `t0`, `t1`, `t2` | anyone, for clock offset |
 | `roster` | `ids[]` | anyone, every 6 s (derived, never edited) |
 | `bye` | `id` | leaver |
-| `intent` | `intent`, `position: 0` | leader, when the episode changes |
+| `intent` | `intent`, `position: 0` | whoever advances the episode |
+| `close` | `id`, `seq` | **creator only** — ends the room for everyone |
 
-`seq` is monotonic per sender: a follower applies a state only if `seq` is newer, which is what keeps a
-public broker's out-of-order delivery from making the picture jump backwards.
+`seq` is monotonic per sender: a state is applied only if its `seq` is newer (ties broken by sender id), which
+is what makes "B paused, so A pauses" work without either side being authoritative, and keeps a public
+broker's out-of-order delivery from making the picture jump backwards. `expiresAt` rides on every state so a
+guest can refuse a join before resolving anything.
 
 ---
 
@@ -222,9 +246,9 @@ public broker's out-of-order delivery from making the picture jump backwards.
    dependency, and the algorithm is already in the repo.
 3. **Nothing sensitive on the wire** either way: no titles, no URLs, no file sizes — an `intent` (an id and
    two numbers), a position, a boolean.
-4. **Room lifetime** is the last heartbeat: no server means nothing to expire, so the invite link must say
-   *"that party has ended"* when a guest arrives to silence, and offer to start a fresh one with the same
-   intent.
+4. **Room lifetime** is bounded on purpose (§4.1): `close` from the creator, emptiness, a 12 h
+   `expiresAt`, or the creator being gone for 10 minutes all end it. A guest who arrives to silence gets
+   *"that party has ended"* plus a fresh party from the same intent — the link never becomes permanent.
 5. **Broker list with health**, not a constant: `ntfy.sh`'s certificate was expired when measured
    (`WATCH-PARTY.md` §3), so the transport reads a list and demotes what fails — the same rule
    `sources-policy.ts` already implements for providers.
@@ -251,10 +275,14 @@ public broker's out-of-order delivery from making the picture jump backwards.
 
 | Phase | Ships | Needs |
 | --- | --- | --- |
-| **P0** | "Watch together" deep link: one presses play, shares a link, the other lands at the same timestamp and presses play | nothing — no network, no broker |
-| **P1** | The room: code/passphrase, roster, play/pause/seek sync with drift correction, "my side couldn't reach it" | the public broker |
-| **P2** | Sealed payloads, host promotion, wait-for-me, 3+ people polish | the crypto port |
+| **P0** | "Watch together" deep link: A presses play, shares a link, B lands at the same timestamp with a 3 s countdown | nothing — no network, no broker |
+| **P1** | The room: code/passphrase, roster, **shared** play/pause/seek with drift correction, "my side couldn't reach it" | the public broker |
+| **P2** | Creator `close` and the lifetime rules (§4.1), sealed payloads, wait-for-me, 3+ people polish | the crypto port |
 | **P3** | Optional durability (Firebase/Supabase behind the same interface) if rooms must survive a bad relay | a project + keys |
+
+`close` and `expiresAt` are Phase 2 only because a room with no `close` is still a room; without them, though,
+a link stays usable for as long as anyone is in the topic — so they should not be deferred past the first
+release that leaves two devices running for an evening.
 
 SharePlay is not on this list. If it is ever wanted it becomes a *fourth* entry point into the same room
 model, not a foundation.
@@ -263,12 +291,17 @@ model, not a foundation.
 
 1. Two devices, **different networks**, join a room in under 10 s.
 2. After 5 minutes of playback, drift is **under 0.5 s** without a visible seek.
-3. A pause or seek on one device reaches the other in **under 300 ms** on a good network.
-4. One side's resolver failing **does not** pause or desync the other.
-5. A third person joining 10 minutes late lands in sync within one second of resolving.
-6. Killing the host's app hands control to another participant within 30 s; the room keeps playing.
-7. Closing the app leaves the room cleanly (`bye`), and the other side's roster updates within 18 s.
-8. No title, URL or account leaves the device unsealed.
+3. B pauses → A pauses within **300 ms**, and A is told who paused. Same for play and seek, in both
+   directions: control is shared, not the creator's.
+4. A guest joining a playing room auto-plays after the countdown; joining a paused room stays paused.
+5. One side's resolver failing **does not** pause or desync the other.
+6. A third person joining 10 minutes late lands in sync within one second of resolving.
+7. Killing the last actor's app hands control to another participant within 30 s; the room keeps playing.
+8. The creator's `close` ends it for everyone, and the old link then answers "that party has ended".
+9. A room with nobody publishing heartbeats for 18 s is gone; a room older than `expiresAt` refuses joins;
+   a room whose creator has been away 10 minutes refuses **new** joins but keeps the current ones.
+10. Closing the app leaves the room cleanly (`bye`), and the other side's roster updates within 18 s.
+11. No title, URL or account leaves the device unsealed.
 
 ## 11. Risks
 

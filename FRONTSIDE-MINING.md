@@ -126,9 +126,20 @@ at the default server was therefore provisional, and at least one was wrong:
 - `hydrahd.com` mounts `1src.org` as server 1 and shows a *Select a Server* control, but did not stream
   in any run, and its option list stayed collapsed in the probe. Unresolved, not disproved.
 
-The resolver now does this for every site: `READ_SERVERS_JS` reads whichever alternatives the page
-offers (select options, labelled controls), `pickServerExpression()` chooses one, and `captureStream()`
-tries up to four before reporting `no stream anywhere`.
+The resolver now does this for every site: `OPEN_SERVERS_JS` opens the collapsed menu,
+`READ_SERVERS_JS` reads whichever alternatives the page offers (select options, labelled controls),
+`pickServerExpression()` chooses one, and `captureStream()` tries **every** option in order within a 30s
+sweep, returning the moment one serves.
+
+`watchseries.bar`'s player offers **VidFast, VidNest, CineSrc, VixSrc** (its default, VidNest, streamed
+through `ss-cf.ehgfdas.workers.dev`). **VixSrc is the one that works for the user**, and its route is
+real: `https://vixsrc.to/tv/326/1/6` renders `vixsrc.to/embed/707542?token=…&t=UmVkIER3YXJm` while
+`/tv/326/1/1` renders `…/embed/753532` — per-episode ids, and the `t` token is the show name in base64.
+**But that embed answers `403 Forbidden` when opened on its own**: it requires the referer of its parent
+page, and a nested cross-origin iframe cannot report its requests to the React Native WebView (the
+message bridge is main-frame only). So VixSrc works for a person and not for the resolver as it stands;
+reaching it needs the embed loaded with a `Referer` header (`WebView source={{ uri, headers }}`), which
+the hidden browser does not currently do.
 
 ## The patterns worth automating
 

@@ -83,6 +83,54 @@ party, it's Red Dwarf, season 1 episode 6, we're 12 minutes in".
 `videos.tsx`). Caveat worth knowing now: **custom schemes are not tappable in every app** — so the share
 message always contains the plain code as well, and the link is the bonus, not the mechanism.
 
+#### 3b.1 The link, end to end — and the four things it cannot do
+
+Yes: one person starts a party, the app makes a link, and anyone with the app who taps it lands in the same
+place. Precisely:
+
+```
+A: Play → "Watch together"           room created, player pauses, state captured
+A: Share                             bookreader://party/<secret>?t=<seconds>&u=<intent>
+B: taps the link                     the OS opens the app with that URL
+B: app parses it                     room secret · intent (tmdb id, season, episode) · start position
+B: joins the topic                   hello → leader replies with the live state (not the stale one)
+B: resolves the intent locally       resolveStream(intent) → a stream of its own
+B: syncs, then plays                 seek to leader's position + elapsed, then follow
+```
+
+The link carries **three things**, and that is why it is more than a room code:
+
+1. **the secret** — which room to join (and it is the credential: anyone holding it can join),
+2. **the intent** — `vidlink.pro/tv/326/1/6`, so the guest never searches and never has to be told what is
+   playing,
+3. **a timestamp** — so the guest can start *immediately* at roughly the right place, even before the room's
+   live state arrives, and so a link that outlives its room is still a "watch this, from here" link.
+
+Four honest limitations:
+
+- **If the app is not installed, the link does nothing.** A custom scheme has no web fallback. The person has
+  to install the app and tap again — or type the code. Making the link work for non-users needs a **universal
+  link**: `https://<domain>/party/<secret>?…` with an `apple-app-site-association` file (iOS) and
+  `assetlinks.json` (Android) plus a landing page saying "get the app". That is static hosting, it is the only
+  hosting this feature would ever want, and it is a phase of its own rather than part of P1.
+- **The room can be dead by the time they tap.** Then the guest gets "that party has ended" *and* a button
+  to start a fresh party **from the same intent** — which is why the intent rides in the link rather than
+  only in the room.
+- **The guest's own resolver may refuse.** They join the room, cannot play, and the room carries on; the link
+  cannot fix a network that the CDN refuses.
+- **Joining is not instantaneous.** Resolving plus buffering takes a second or three, and then the guest jumps
+  to the *current* position — so expect "Getting it ready…" and then a jump forward, not a start at the
+  timestamp in the link.
+
+Two behavioural decisions worth settling now:
+
+- **Should the guest auto-play?** If the host is playing, yes — after sync, with a 3 s countdown that can be
+  cancelled (a film jumping to 12:04 unannounced is worse than a pause).
+- **Is the link reusable?** Yes — it is a credential like a meeting link: anyone who taps it joins, a whole
+  group chat can pile in, and **rotating the code invalidates every old link at once** (that is the "close
+  the room" control).
+
+
 ### 3c. A spoken passphrase — no sending at all
 
 Two people already talking (FaceTime, a call, across a room) can simply agree on three words:

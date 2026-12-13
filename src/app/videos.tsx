@@ -8,6 +8,7 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
 import { FmhyWebViewHost, avoidStreamHost, forgetFmhyStream, resolveFmhyStream, resolveFmhyStreamElsewhere } from '../services/videoSearch/fmhyWebView';
 import { noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
+import { openDeck, type Deck, type DeckItem } from '../services/decks';
 import { type VideoSource } from '../services/videoSearch/fmhy';
 import {
   cancelDownload,
@@ -145,6 +146,9 @@ export default function VideosScreen() {
   const [want, setWant] = useState<Want>('any');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // The home deck: the screen opens onto content rather than onto a menu (VIDEOS-HOME-SPEC.md).
+  const [deck, setDeck] = useState<Deck | null>(null);
+  const [deckLoading, setDeckLoading] = useState(true);
   const searchId = useRef(0);
 
   const [item, setItem] = useState<VideoItem | null>(null);
@@ -233,6 +237,14 @@ export default function VideosScreen() {
   useEffect(() => {
     let alive = true;
     loadVideoPrefs().then((p) => alive && setAutoplay(p.autoplay));
+    // The deck is chosen per mount, never per render, so scrolling or opening the player cannot change it.
+    void openDeck()
+      .then((d) => {
+        if (!alive) return;
+        setDeck(d);
+        setDeckLoading(false);
+      })
+      .catch(() => alive && setDeckLoading(false));
     // Sweep the provider registry once per launch, in the background: two fixtures per provider, a few
     // hundred milliseconds, and it only affects the order the next attempt tries them in.
     void sweepProviders()
@@ -245,6 +257,19 @@ export default function VideosScreen() {
       alive = false;
     };
   }, []);
+
+  /** ⟳ picks a different shelf; a pull-to-refresh refetches the same one. */
+  async function shuffleDeck() {
+    setDeckLoading(true);
+    try {
+      const next = deck ? await openDeck([deck.id]) : await openDeck();
+      setDeck(next);
+    } catch {
+      setDeck(null);
+    } finally {
+      setDeckLoading(false);
+    }
+  }
 
   useEffect(() => {
     if (!webPage) return;
@@ -835,6 +860,77 @@ export default function VideosScreen() {
     return out;
   }, [item]);
 
+  // The deck: poster tiles with the label of the shelf they came from, so a tap is never a surprise about
+  // where the title came from. No poster falls back to the title's initials rather than breaking the grid.
+  function deckCard(entry: DeckItem) {
+    const sub = [entry.year, entry.rating ? '★' + entry.rating : '', entry.kind === 'movie' ? 'Film' : entry.kind === 'show' ? 'Show' : '']
+      .filter(Boolean)
+      .join(' · ');
+    return (
+      <Pressable key={entry.id} onPress={() => void openItem(entry.id)} style={{ width: '48%', marginBottom: 16 }}>
+        <View style={[styles.deckArt, { backgroundColor: theme.bar }]}>
+          {entry.poster ? (
+            <Image source={{ uri: entry.poster }} style={{ width: '100%', height: '100%' }} />
+          ) : (
+            <Text style={{ color: theme.muted, fontWeight: '800', fontSize: 26 }}>
+              {entry.title.slice(0, 2).toUpperCase()}
+            </Text>
+          )}
+        </View>
+        <Text numberOfLines={2} style={{ color: theme.text, fontWeight: '600', fontSize: 13, marginTop: 6 }}>
+          {entry.title}
+        </Text>
+        {!!sub && (
+          <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 12 }}>
+            {sub}
+          </Text>
+        )}
+      </Pressable>
+    );
+  }
+
+  function deckBlock() {
+    if (deckLoading) {
+      return (
+        <View style={{ paddingHorizontal: 18 }}>
+          <View style={[styles.deckArt, { backgroundColor: theme.bar, height: 16, width: 140 }]} />
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 14 }}>
+            {Array.from({ length: 6 }).map((_, i) => (
+              <View key={i} style={[styles.deckArt, { backgroundColor: theme.bar, width: '48%', marginBottom: 16 }]} />
+            ))}
+          </View>
+        </View>
+      );
+    }
+    if (!deck) {
+      return (
+        <Text style={{ color: theme.muted, textAlign: 'center', padding: 32 }}>
+          Couldn&apos;t load this list — tap ⟳ for another.
+        </Text>
+      );
+    }
+    return (
+      <View style={{ paddingHorizontal: 18 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+          <Text style={[styles.label, { color: theme.muted, flex: 1 }]} numberOfLines={1}>
+            {(deck.label + ' · ' + deck.source).toUpperCase()}
+          </Text>
+          <Pressable onPress={() => void shuffleDeck()} hitSlop={10} accessibilityLabel="Show another list">
+            <Text style={{ color: theme.muted, fontSize: 20 }}>⟳</Text>
+          </Pressable>
+        </View>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+          {deck.items.map(deckCard)}
+        </View>
+        {deck.stale ? (
+          <Text style={{ color: theme.muted, fontSize: 12, textAlign: 'center', marginBottom: 8 }}>
+            Showing an older list.
+          </Text>
+        ) : null}
+      </View>
+    );
+  }
+
   function itemHeader(it: VideoItem) {
     const direct = it.episodes.filter((e) => isDirectMediaUrl(e.url));
     const allBytes = direct.reduce((n, e) => n + (e.size ?? 0), 0);
@@ -1124,13 +1220,19 @@ export default function VideosScreen() {
               }
               ListEmptyComponent={
                 !loading ? (
-                  <Text style={{ color: theme.muted, textAlign: 'center', padding: 32 }}>
-                    {query.trim()
-                      ? 'Nothing found — try different words.'
-                      : source === 'archive'
-                        ? 'Search the Internet Archive for films and shows.'
-                        : 'Search for a film or show.'}
-                  </Text>
+                  // With nothing typed and nothing found, the deck is the content: the screen opens onto
+                  // titles rather than onto instructions.
+                  !query.trim() && results.length === 0 ? (
+                    deckBlock()
+                  ) : (
+                    <Text style={{ color: theme.muted, textAlign: 'center', padding: 32 }}>
+                      {query.trim()
+                        ? 'Nothing found — try different words.'
+                        : source === 'archive'
+                          ? 'Search the Internet Archive for films and shows.'
+                          : 'Search for a film or show.'}
+                    </Text>
+                  )
                 ) : undefined
               }
               ListFooterComponent={
@@ -1207,6 +1309,8 @@ const styles = StyleSheet.create({
   label: { fontSize: 12, fontWeight: '700', letterSpacing: 1, marginTop: 12, marginBottom: 4, paddingHorizontal: 18 },
   resultRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   thumb: { width: 88, height: 62, borderRadius: 6 },
+  // A deck tile: 2:3 poster, two columns, so a 20-item deck is one screen-and-a-half of scrolling.
+  deckArt: { width: '100%', aspectRatio: 2 / 3, borderRadius: 10, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
   itemTitle: { fontSize: 22, fontWeight: '700' },
   seasonRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingTop: 22, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   // The site a group of results came from.

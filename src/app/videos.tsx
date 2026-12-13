@@ -29,6 +29,7 @@ import {
   type VideoItem,
   type SearchMode,
   type VideoResult,
+  type Want,
 } from '../services/archiveVideo';
 
 type Tab = 'search' | 'saved';
@@ -49,6 +50,13 @@ type Track = {
 const TABS: { key: Tab; label: string }[] = [
   { key: 'search', label: 'Search' },
   { key: 'saved', label: 'Saved' },
+];
+// What to look for. A source that only has films cannot answer a search for a show, so this decides
+// which sources count as an answer as well as which rows are shown.
+const WANTS: { key: Want; label: string }[] = [
+  { key: 'any', label: 'Anything' },
+  { key: 'show', label: 'Shows' },
+  { key: 'movie', label: 'Films' },
 ];
 const SOURCES: { key: VideoSource; label: string }[] = [
   { key: 'archive', label: 'Internet Archive' },
@@ -125,6 +133,8 @@ export default function VideosScreen() {
   const [page, setPage] = useState(1);
   const [mode, setMode] = useState<SearchMode>("title");
   const [source, setSource] = useState<VideoSource>('fmhy');
+  // Shows, films, or whatever the sources have.
+  const [want, setWant] = useState<Want>('any');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const searchId = useRef(0);
@@ -401,14 +411,14 @@ export default function VideosScreen() {
     return out;
   }, [results]);
 
-  function runSearch(q: string, nextPage = 1, src: VideoSource = source) {
+  function runSearch(q: string, nextPage = 1, src: VideoSource = source, wantOverride: Want = want) {
     setLoading(true);
     setError('');
     if (nextPage === 1) setResults([]);
-    return fetchResults(++searchId.current, q, nextPage, src);
+    return fetchResults(++searchId.current, q, nextPage, src, wantOverride);
   }
 
-  async function fetchResults(id: number, q: string, nextPage: number, source: VideoSource) {
+  async function fetchResults(id: number, q: string, nextPage: number, source: VideoSource, wantHere: Want = want) {
     try {
       // Ask the chosen source first, then fall back to the other free one. 'fmhy' is never
       // substituted in or out silently: it needs the extractor server, and quietly searching
@@ -429,10 +439,11 @@ export default function VideosScreen() {
               if (id === searchId.current) setResults(partial);
             }
           : undefined,
+        wantHere,
       );
       for (const s of order) {
         if (r.results.length > 0) break;
-        r = await searchVideos(q, 'movies', nextPage, mode, s);
+        r = await searchVideos(q, 'movies', nextPage, mode, s, undefined, wantHere);
       }
       if (id !== searchId.current) return;
       setResults((prev) => (nextPage === 1 ? r.results : prev.concat(r.results.filter((x) => !prev.some((p) => p.id === x.id)))));
@@ -797,19 +808,30 @@ export default function VideosScreen() {
     const single = it.episodes.length === 1 ? it.episodes[0] : null;
     return (
       <View style={{ paddingHorizontal: 18, paddingTop: 14 }}>
-        <Text style={[styles.itemTitle, { color: theme.text }]}>{it.title}</Text>
-        <Text style={{ color: theme.muted, marginTop: 4 }}>
-          {[it.year, it.publicDomain ? 'Public domain' : '', single ? formatDuration(single.seconds) : it.episodes.length + ' videos']
-            .filter(Boolean)
-            .join(' · ')}
-        </Text>
-        {!!it.description && (
-          <Pressable onPress={() => setDescOpen((o) => !o)}>
-            <Text numberOfLines={descOpen ? undefined : 3} style={{ color: theme.text, marginTop: 10, lineHeight: 20 }}>
-              {it.description}
+        <View style={{ flexDirection: 'row', gap: 14 }}>
+          {!!it.thumb && (
+            <Image
+              source={{ uri: it.thumb }}
+              style={{ width: 84, height: 126, borderRadius: 8, backgroundColor: theme.bar }}
+              resizeMode="cover"
+            />
+          )}
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.itemTitle, { color: theme.text }]}>{it.title}</Text>
+            <Text style={{ color: theme.muted, marginTop: 4 }}>
+              {[it.year, it.publicDomain ? 'Public domain' : '', single ? formatDuration(single.seconds) : it.episodes.length + ' videos']
+                .filter(Boolean)
+                .join(' · ')}
             </Text>
-          </Pressable>
-        )}
+            {!!it.description && (
+              <Pressable onPress={() => setDescOpen((o) => !o)}>
+                <Text numberOfLines={descOpen ? undefined : 4} style={{ color: theme.text, marginTop: 10, lineHeight: 20 }}>
+                  {it.description}
+                </Text>
+              </Pressable>
+            )}
+          </View>
+        </View>
         <View style={{ flexDirection: 'row', gap: 10, marginTop: 14, marginBottom: 6, flexWrap: 'wrap' }}>
           {single ? (
             <>
@@ -942,6 +964,25 @@ export default function VideosScreen() {
                     style={[styles.chip, { backgroundColor: active ? theme.text : theme.bar, borderColor: active ? theme.text : theme.muted + '55' }]}
                   >
                     <Text style={{ color: active ? theme.bg : theme.text, fontWeight: '700', fontSize: 13 }}>{s.label}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {/* Shows, films, or anything: a source with only films should not answer a search for a show. */}
+            <View style={styles.chips}>
+              {WANTS.map((w) => {
+                const active = want === w.key;
+                return (
+                  <Pressable
+                    key={w.key}
+                    onPress={() => {
+                      setWant(w.key);
+                      if (query.trim()) void runSearch(query, 1, source, w.key);
+                    }}
+                    style={[styles.chip, { backgroundColor: active ? theme.text : theme.bar, borderColor: active ? theme.text : theme.muted + '55' }]}
+                  >
+                    <Text style={{ color: active ? theme.bg : theme.text, fontWeight: '700', fontSize: 13 }}>{w.label}</Text>
                   </Pressable>
                 );
               })}

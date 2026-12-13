@@ -6,6 +6,10 @@ import { loadCommonsItem, searchCommons } from './videoSearch/commonswiki';
 
 export type VideoKind = 'movies' | 'tv';
 export type SearchMode = 'title' | 'text';
+// What the person is looking for, chosen before a search. 'any' takes whatever the source has; the
+// others make a source with no episodes (or only episodes) fail the completeness test, so a film page
+// cannot answer a search for a show.
+export type Want = 'any' | 'movie' | 'show';
 
 export type VideoResult = {
   id: string;
@@ -44,6 +48,8 @@ export type VideoItem = {
   description: string;
   publicDomain: boolean;
   episodes: Episode[];
+  // The poster the listing showed, so the item screen can carry the same picture.
+  thumb?: string;
 };
 
 export type SavedVideo = {
@@ -115,10 +121,12 @@ export async function searchVideos(
   mode: SearchMode = 'title',
   source: VideoSource = 'archive',
   // For sources that answer a site at a time: results so far, so the list can fill in as it goes.
-  onPartial?: (results: VideoResult[]) => void
+  onPartial?: (results: VideoResult[]) => void,
+  // Shows, films, or whatever the sources have.
+  want: Want = 'any'
 ): Promise<{ results: VideoResult[]; total: number; info: string; mode: SearchMode }> {
   if (source === 'fmhy') {
-    const r = await searchFmhy(query, PAGE_SIZE, undefined, onPartial);
+    const r = await searchFmhy(query, PAGE_SIZE, undefined, onPartial, want);
     return {
       total: r.total,
       results: r.results,

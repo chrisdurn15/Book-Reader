@@ -9,7 +9,7 @@
 // machine (or a dev server). This module just talks HTTP to that background process.
 
 import { getRandomUserAgent } from '../../constants/network';
-import { Episode, VideoItem, VideoResult, type SearchMode } from '../archiveVideo';
+import { Episode, VideoItem, VideoResult, type SearchMode, type Want } from '../archiveVideo';
 import { loadFmhyItemOnDevice, searchFmhyOnDevice } from './fmhyWebView';
 import { episodeLabel, slugId } from './fmhyScrapeScripts';
 
@@ -65,6 +65,8 @@ export async function searchFmhy(
   // Called with the results so far as each site answers, so the screen can show the first card while
   // the remaining sites are still being searched.
   onPartial?: (results: VideoResult[]) => void,
+  // Shows, films, or whatever the sources have.
+  want: Want = 'any',
 ): Promise<{ results: VideoResult[]; total: number; info: string }> {
   if (!query.trim()) return { results: [], total: 0, info: '' };
   if (HAS_REMOTE_EXTRACTOR) {
@@ -74,7 +76,7 @@ export async function searchFmhy(
       // Remote is down or unreachable: the on-device browser is the fallback, not an error state.
     }
   }
-  return searchFmhyOnDevice(query, limit, signal, onPartial);
+  return searchFmhyOnDevice(query, limit, signal, onPartial, want);
 }
 
 async function searchFmhyRemote(

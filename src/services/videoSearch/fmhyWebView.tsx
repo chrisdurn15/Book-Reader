@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
-import type { Episode, VideoItem, VideoResult } from '../archiveVideo';
+import type { Episode, VideoItem, VideoResult, Want } from '../archiveVideo';
 import {
   CLICK_PLAY_JS,
   MEDIA_SCAN_JS,
@@ -696,13 +696,17 @@ async function passChallengeIfNeeded(): Promise<void> {
  * counted as complete sources for a show, which is how a search came back with "the whole of Red dwarf
  * (0 episodes)" and a player row that could not play anything.
  */
-function coversEverything(detail: FrontsideDetail, kind: string | undefined): boolean {
+function coversEverything(detail: FrontsideDetail, kind: string | undefined, want: Want = 'any'): boolean {
   const episodes = (detail.episodes ?? []).filter((e) => e.url && !isTrailerUrl(e.url));
+  // Asked for films: a series is not a film.
+  if (want === 'movie' && episodes.length > 0) return false;
   if (episodes.length === 0) {
-    if (kind === 'show') return false;
+    // Asked for shows, or the source itself says this is one: no episodes means it cannot answer.
+    if (want === 'show' || kind === 'show') return false;
     // Nothing episodic: a film is complete when there is something to play.
     return (detail.urls ?? []).some((u) => isMediaFile(u) || /^https?:\/\//i.test(u));
   }
+  if (want === 'movie') return false;
   if (typeof detail.complete === 'boolean') return detail.complete;
   const seasons = new Set<number>();
   for (const ep of episodes) {
@@ -714,12 +718,18 @@ function coversEverything(detail: FrontsideDetail, kind: string | undefined): bo
 }
 
 /**
- * Is this source cheap and complete enough to be worth using? hydrahd is the cautionary case: it lists
- * every season, but shows no picture and needs a play overlay plus a server menu before anything streams,
- * which is more work than a source that plays on arrival. A source has to be able to show the title.
+ * Is this source cheap and complete enough to be worth using, for what was asked for? hydrahd is the
+ * cautionary case: it lists every season, but shows no picture and needs a play overlay plus a server
+ * menu before anything streams, which is more work than a source that plays on arrival. A source has to
+ * be able to show the title.
  */
-function worthUsing(detail: FrontsideDetail, hasPoster: boolean, kind: string | undefined): boolean {
-  return coversEverything(detail, kind) && hasPoster;
+function worthUsing(
+  detail: FrontsideDetail,
+  hasPoster: boolean,
+  kind: string | undefined,
+  want: Want = 'any',
+): boolean {
+  return coversEverything(detail, kind, want) && hasPoster;
 }
 
 export async function searchFmhyOnDevice(
@@ -728,6 +738,8 @@ export async function searchFmhyOnDevice(
   signal?: AbortSignal,
   // Results as they arrive, so a card can be shown while the other sites are still being searched.
   onPartial?: (results: VideoResult[]) => void,
+  // Shows, films, or whatever the sources have.
+  want: Want = 'any',
 ): Promise<{ results: VideoResult[]; total: number; info: string }> {
   const q = query.trim();
   if (!q) return { results: [], total: 0, info: '' };
@@ -923,7 +935,8 @@ export async function searchFmhyOnDevice(
           if (results.some((r) => r.id === id)) continue;
           const poster = card.thumb || detail.thumb || '';
           const kind = card.kind === 'show' ? 'show' : card.kind === 'movie' ? 'movie' : undefined;
-          const whole = coversEverything(detail, kind ?? (detail.episodes.length > 0 ? 'show' : undefined));
+          const effective = kind ?? (detail.episodes.length > 0 ? 'show' : undefined);
+          const whole = coversEverything(detail, effective, want);
           const result: VideoResult = {
             id,
             title: detail.title || card.title,
@@ -940,7 +953,7 @@ export async function searchFmhyOnDevice(
           coverage.set(id, { episodes: detail.episodes.length, domain: fs.domain, poster: !!poster, whole });
           // Only a site that qualified gets its cards shown; the rest are kept aside in case nothing
           // qualifies at all, so a thin search still offers something instead of nothing.
-          const qualified = worthUsing(detail, !!poster, kind ?? (detail.episodes.length > 0 ? 'show' : undefined));
+          const qualified = worthUsing(detail, !!poster, effective, want);
           if (qualified) {
             results.push(result);
             // Show it now rather than after the other sites have been asked.
@@ -1076,6 +1089,29 @@ export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream
   });
 }
 
+// The player pages an attempt opened. A site can carry no show id at all (hydrahd has none in its HTML)
+// and still embed a provider whose URL has one — 1src.org/embed/tv/326/1/6 — which is enough to send the
+// search for another source after the site's own player fails.
+const providerUrls = new Map<string, string[]>();
+function noteProvider(pageUrl: string, url: string): void {
+  if (!pageUrl || !url) return;
+  const list = providerUrls.get(pageUrl) ?? [];
+  if (!list.includes(url)) list.push(url);
+  if (list.length > 6) list.shift();
+  providerUrls.set(pageUrl, list);
+}
+
+// The show id for a page: its own URL first, then any provider it embedded.
+function showIdFor(pageUrl: string): string | null {
+  const own = showIdFromUrl(pageUrl);
+  if (own) return own;
+  for (const url of providerUrls.get(pageUrl) ?? []) {
+    const found = showIdFromUrl(url);
+    if (found) return found;
+  }
+  return null;
+}
+
 /**
  * The same episode from a different frontside. When a site's player says it has no working sources,
  * that episode does not exist on that site at all — and its own page, which is the in-app browser
@@ -1100,8 +1136,9 @@ export async function resolveFmhyStreamElsewhere(
     log(why);
     return { found: null, tried };
   };
-  const id = showIdFromUrl(failedPageUrl);
-  if (!id) return give_up('no show id in ' + failedPageUrl + ', nothing else to try');
+  // Its own URL, or a provider it embedded: hydrahd's pages carry no id but open 1src.org/embed/tv/326/…
+  const id = showIdFor(failedPageUrl);
+  if (!id) return give_up('no show id for ' + failedPageUrl + ', nothing else to try');
   if (!bridge.isMounted()) return give_up('no hidden browser mounted');
   const avoid = triedPlayers.get(failedPageUrl) ?? [];
   const frontsides = await getFrontsides();
@@ -1302,6 +1339,7 @@ async function captureStream(pageUrl: string, avoidHosts: string[] = []): Promis
   if (frame) {
     // Remembered so a second site sharing this player is not tried: same player, same backends.
     triedPlayers.set(pageUrl, [hostOf(frame)]);
+    noteProvider(pageUrl, frame);
     if (avoidHosts.some((a) => sameSiteHost(hostOf(frame), a))) {
       log('it offers ' + frame + ', a player that just had nothing; not opening it');
       return null;
@@ -1370,6 +1408,7 @@ async function captureStream(pageUrl: string, avoidHosts: string[] = []): Promis
   );
   if (mounted) {
     log('the play control mounted ' + mounted + '; opening it');
+    noteProvider(pageUrl, mounted);
     await bridge.load(mounted);
     const hit = await bridge.waitForMedia(14000);
     if (hit) {
@@ -1478,6 +1517,8 @@ export async function loadFmhyItemOnDevice(id: string): Promise<VideoItem> {
       (classifyProvider(detail.urls) ?? 'link') +
       '). The hidden browser only appears if the site asks for a human check.',
     publicDomain: false,
+    // The picture the listing showed, so the item screen is not a bare title.
+    thumb: detail.thumb || '',
     episodes,
   };
 }

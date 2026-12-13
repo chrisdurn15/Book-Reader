@@ -140,9 +140,11 @@ imports for Metro and cannot be loaded by node directly.
 
 ## Gaps worth knowing
 
-- `src/app/videos.tsx` still contains the **in-app browser overlay** (`webPage`, `webState`, the verify
-  panel, ~230 lines). Nothing can set a non-media page URL any more, so it is unreachable — but it is woven
-  into the player's status handling. It is the next thing to delete.
+- The **embed player is extracted, not deleted**: `src/components/EmbedPlayer.tsx` (231 lines) owns the
+  probe protocol, the captcha await-and-resume loop and the source cycling. It is dormant — the resolvers
+  answer with stream URLs, so nothing sets a page URL — and kept deliberately, because the probe and the
+  verification loop are the expensive things to rebuild. `videos.tsx` renders it in one place and keys it by
+  page and source index, so a new source starts a fresh watchdog budget instead of inheriting a spent one.
 - `findTmdbId()` in `tmdb.ts` is exported and currently unused; it is the bridge for anything that arrives
   without an id.
 - `bookshelf-screen.tsx`, `hint-row.tsx` and `services/bookshelf/` are imported nowhere — in-progress book

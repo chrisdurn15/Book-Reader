@@ -131,9 +131,27 @@ then the video plays in `expo-video`. The in-app WebView overlay is only a fallb
   | atlantic.bz | "This page drifted off the map." | 404 |
   | catflix.mov | navigation never settles (Turnstile) | unusable |
 
-  So `resolveFmhyStreamElsewhere()` cannot save an episode like S1E6 today; it earns its keep when a
-  genuinely different family (a working `embed.vidrift.net`-style player, or a site that lists episodes)
-  appears in the ranked list. The honest output is the dialog naming the sites that were checked.
+  So `resolveFmhyStreamElsewhere()` could not save an episode like S1E6 from that list — which is why
+  the whole fmhy list was mined instead (`FRONTSIDE-MINING.md`). Three sites do serve it and are now
+  seeded: **ghostflix.st**, **cinemaos.in** (the same file through another CDN) and **movienerds.site**.
+  The dialog naming the sites that were checked is still the honest output when nothing has it.
+- **A stream appearing is not the episode.** Four traps, all of which were actually hit while mining:
+  - **Ad clips shared across sites.** `subduepaler.cyou/lp/….mp4` (171–282 KB, 0.0–0.2 min) was the
+    "stream" for aether.st, catflix.mov, meowly and moviepire; `macdn.aoneroom.com/…-sd.mp4` (4 MB,
+    1.57 min) appeared *identically* on four unrelated sites. **The same stream URL on several sites is
+    an ad, never content** — check for that before believing any single result.
+  - **Routes that ignore the episode.** `arrowtv.net/tv/326?play=1&season=1&episode=6` streams E1, and
+    the page's own text says *"Playing - Episode 1 - The End"*. The same file for every episode also
+    came from `media.punkflix.net/s/d9d6b703…` (arrowtv, arrowtv.st, cinezo.st),
+    `macdn…/resource/618995a4….mp4` (atlantic.bz, cine-nest) and `nebula.bright67.online/hls/baf8874c…`
+    (shuttletv.pk). Comparing E1 with the episode you asked for is what exposes this.
+  - **Comparing signed URLs proves nothing.** Signatures, tokens and CDN hosts rotate between two loads
+    of the *same* episode, so a difference is not evidence. Compare the file's resource id, the HLS
+    segment list, or the duration.
+  - **Duration is the arbiter.** Read `mvhd` from the mp4 (first or last 2 MB) or sum the HLS `EXTINF`s:
+    an episode is ~29 minutes here, an ad is seconds, a trailer 1–3 minutes. That is how
+    `movienerds.site` was confirmed (222 segments, 29.5 min) and how the 1.57-minute `aoneroom` clip was
+    rejected.
 - **Trailer or episode?** Frontsides host their own trailers as ordinary media files
   (`/api/imdb-trailer-media/<imdbId>.mp4`), so neither the DOM filter nor the captured media tells
   them apart by extension. `isTrailerUrl()` matches `[/_.-]trailers?(…)|imdb-video.media-imdb.com` and
@@ -149,7 +167,9 @@ then the video plays in `expo-video`. The in-app WebView overlay is only a fallb
   403 with no Referer or with the frontside's own Referer, **200 with `Referer: https://player.cinezo.live/`**
   — master playlist, variant playlists and `.ts` segments all. So `expo-video`'s `VideoSource.headers`
   (`{ Referer: origin }`) is what makes native playback possible. iOS sends it via
-  `AVURLAssetHTTPHeaderFieldsKey` (`node_modules/expo-video/ios/VideoAsset.swift`).
+  `AVURLAssetHTTPHeaderFieldsKey` (`node_modules/expo-video/ios/VideoAsset.swift`). It is per CDN, not
+  universal: `macdn.hakunaymatata.com` (the seeded sites' stream) answers 200 **with or without** one,
+  so a missing Referer is not what makes those fail.
 - **`window.ReactNativeWebView.postMessage` exists in the main frame only on iOS**
   (`RNCWebViewImpl.m` builds the shim with `forMainFrameOnly:YES`; Android is main-frame only too). So a
   scan running inside a cross-origin iframe cannot report anything. That is why the resolver re-opens

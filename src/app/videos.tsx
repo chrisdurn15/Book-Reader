@@ -358,6 +358,21 @@ export default function VideosScreen() {
    * item is what turns that key back into a playable row. So the key is parked, and this plays it once the
    * item arrives.
    */
+  // Leaving the Videos screen (or this screen being replaced) must not leave audio playing behind another
+  // screen, which is the hardest kind of bug to find from the outside.
+  useEffect(
+    () => () => {
+      try {
+        player.pause();
+      } catch {
+        // Already stopped.
+      }
+      void flushProgress();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
   useEffect(() => {
     const wanted = pendingPlayKey.current;
     if (!wanted || !item) return;
@@ -558,6 +573,8 @@ export default function VideosScreen() {
   }
 
   async function openItem(id: string) {
+    // One player, one video: opening something else must not leave the last stream open underneath it.
+    stopPlaying();
     setItem(null);
     setItemError('');
     setDescOpen(false);
@@ -574,7 +591,15 @@ export default function VideosScreen() {
   }
 
 
+  /**
+   * Leaving an item ends its video.
+   *
+   * Going back to the results used to hide the list and leave the player running, so audio carried on under
+   * the results and the next thing tapped fought the stream that was still open. Back means back: stop the
+   * player, keep the position, and only then show the results.
+   */
   function closeItem() {
+    stopPlaying();
     setItem(null);
     setItemError('');
     setItemLoading(false);
@@ -584,6 +609,13 @@ export default function VideosScreen() {
     const track = tracks[index];
     const token = ++playToken.current;
     setPlaylist({ tracks, index });
+    // The old source is being replaced, not paused: stop it explicitly so a stream that is still connecting
+    // cannot report status into the new one.
+    try {
+      player.pause();
+    } catch {
+      // A player that is already idle has nothing to pause.
+    }
     // Frontside rows are player pages, not media files. Read the real stream out of the page in the
     // hidden browser — the person only sees it if the site asks for a human check — and play that
     // in the app's own player.

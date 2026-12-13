@@ -133,15 +133,20 @@ export async function sweepProviders(): Promise<{ id: string; ok: boolean; ms: n
  * The episode, from the first provider that answers. `avoid` holds stream hosts that have just refused
  * the player: a shared CDN fails the same way twice, so a provider whose only answer lives there is kept
  * as a last resort rather than trusted.
+ *
+ * `preferFile` asks for something that can be saved as a file. An HLS playlist is a list of segments, not a
+ * video, so a download cannot simply fetch it — those answers are skipped and the next provider is asked.
  */
 export async function resolveEpisode(
   tmdbId: string,
   season: number | null,
   episode: number | null,
   avoid: Set<string> = new Set(),
+  options: { preferFile?: boolean } = {},
 ): Promise<ResolvedMedia | null> {
   const titleKey = tmdbId + (season != null ? ':' + season + ':' + episode : ':movie');
   let fallback: ResolvedMedia | null = null;
+  let playlist: ResolvedMedia | null = null;
   for (const provider of orderedProviders()) {
     const started = Date.now();
     let answer: ResolvedMedia | null = null;
@@ -154,6 +159,11 @@ export async function resolveEpisode(
     if (!answer) {
       // No answer is not proof of a dead provider — it may simply not carry this title.
       noteProviderFailure(provider.id, 'transient', titleKey);
+      continue;
+    }
+    // A playlist is not a file: keep it aside, in case nothing offers one.
+    if (options.preferFile && isPlaylist(answer.url)) {
+      playlist = playlist ?? answer;
       continue;
     }
     const host = (answer.url.match(/^https?:\/\/([^/?#]+)/i) ?? [])[1]?.toLowerCase() ?? '';
@@ -169,5 +179,12 @@ export async function resolveEpisode(
     noteProviderSuccess(provider.id, Date.now() - started);
     return { ...answer, providerId: provider.id };
   }
-  return fallback ? { ...fallback, providerId: fallback.providerId } : null;
+  const best = fallback ?? playlist;
+  return best ? { ...best, providerId: best.providerId } : null;
+}
+
+/** A URL that names a playlist of segments rather than one file. */
+export function isPlaylist(url: string): boolean {
+  const path = String(url ?? '').split(/[?#]/)[0].toLowerCase();
+  return path.endsWith('.m3u8') || path.endsWith('.m3u') || /\/playlist\//.test(path);
 }

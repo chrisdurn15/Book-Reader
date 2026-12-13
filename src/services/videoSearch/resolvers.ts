@@ -163,8 +163,9 @@ export async function resolveByApi(
   season: number | null,
   episode: number | null,
   avoid: Set<string> = new Set(),
+  options: { preferFile?: boolean } = {},
 ): Promise<ResolvedMedia | null> {
   // Imported lazily: sources.ts imports this module for the protocol functions.
   const { resolveEpisode } = await import('./sources');
-  return resolveEpisode(tmdbId, season, episode, avoid);
+  return resolveEpisode(tmdbId, season, episode, avoid, options);
 }

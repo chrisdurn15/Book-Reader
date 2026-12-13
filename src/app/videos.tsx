@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { videoTheme } from '../constants/videoTheme';
-import { avoidStreamHost, forgetStream, resolveStream, type ResolvedStream } from '../services/videoSearch/playback';
+import { avoidStreamHost, forgetStream, resolveDownloadStream, resolveStream, type ResolvedStream } from '../services/videoSearch/playback';
 import { noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
 import { openDecks, shuffleShelf, type Deck, type DeckItem } from '../services/decks';
 
@@ -762,15 +762,57 @@ export default function VideosScreen() {
     );
   }
 
+  // A catalogue episode has no file URL until a provider answers for it, so its Download button resolves
+  // first and then hands the file to the queue. A playlist is not a file, so the resolver is asked for
+  // something saveable; when nobody offers one the person is told rather than given a broken download.
+  const [preparing, setPreparing] = useState<string | null>(null);
+  async function downloadEpisode(ep: Episode) {
+    if (isDirectMediaUrl(ep.url) && !ep.needsStream) {
+      confirmDownload([ep], 'Download');
+      return;
+    }
+    if (!ep.needsStream) {
+      Alert.alert('Nothing to download', 'These results are player pages, not video files. Tap a row to play it instead.');
+      return;
+    }
+    setPreparing(ep.key);
+    try {
+      const stream = await resolveDownloadStream(ep.url);
+      if (!stream) {
+        Alert.alert(
+          'No downloadable file',
+          'This episode is only offered as a streaming playlist, which cannot be saved as one file. It plays fine — download is not available for it.',
+        );
+        return;
+      }
+      confirmDownload(
+        [
+          {
+            ...ep,
+            url: stream.url,
+            headers: stream.headers,
+            seconds: ep.seconds ?? null,
+            size: ep.size ?? null,
+          },
+        ],
+        'Download',
+      );
+    } catch {
+      Alert.alert('Could not prepare the download', 'No provider answered for this episode. Try again in a moment.');
+    } finally {
+      setPreparing(null);
+    }
+  }
+
   function downloadControl(ep: Episode) {
-    // Player/embed pages are HTML documents, not files: there is nothing to download, and tapping
-    // Download on one used to crash the app. Offer Play instead.
-    if (!isDirectMediaUrl(ep.url)) {
+    // A player page is HTML, not a file — but a catalogue episode can still be downloaded, because a
+    // provider will hand over the file the player would have streamed. So the button is real for those.
+    if (!isDirectMediaUrl(ep.url) && !ep.needsStream) {
       return smallButton('▶ Play', () => playEpisode(ep), !(nowPlaying?.key === ep.key));
     }
     if (savedByKey.has(ep.key)) return <Text style={{ color: vt.muted, fontSize: 13, fontWeight: '700' }}>Saved</Text>;
     const st = dl[ep.key];
-    if (st && st.error) return smallButton('Retry', () => queueDownloads([ep], item ? item.title : ''));
+    if (st && st.error) return smallButton('Retry', () => void downloadEpisode(ep));
     if (st && st.pct < 100) {
       return (
         <Pressable onPress={() => void cancelDownload(ep.key)} hitSlop={6}>
@@ -778,7 +820,15 @@ export default function VideosScreen() {
         </Pressable>
       );
     }
-    return smallButton('Download', () => confirmDownload([ep], 'Download'));
+    if (preparing === ep.key) {
+      return (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <ActivityIndicator size="small" color={vt.muted} />
+          <Text style={{ color: vt.muted, fontSize: 13 }}>Preparing…</Text>
+        </View>
+      );
+    }
+    return smallButton('Download', () => void downloadEpisode(ep));
   }
 
   // ---------- player ----------

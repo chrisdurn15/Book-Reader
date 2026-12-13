@@ -40,6 +40,24 @@ export function forgetStream(pageUrl: string): void {
 }
 
 /**
+ * The stream for one episode page, asking for something that can be saved as a file.
+ *
+ * A download is a different question from playback: the best player answer is often an HLS playlist, and a
+ * playlist is a list of segments rather than a video, so the providers that answer with one are skipped here
+ * in favour of a direct file. Returns null when nobody offers one, which the caller reports honestly.
+ */
+export async function resolveDownloadStream(pageUrl: string): Promise<ResolvedStream | null> {
+  if (isMovieBoxUrl(pageUrl)) return null;
+  const id = showIdFromUrl(pageUrl);
+  const se = seasonEpisode(pageUrl);
+  if (!id) return null;
+  const media = await resolveByApi(id, se.season, se.episode, avoidedHosts, { preferFile: true }).catch(() => null);
+  if (!media) return null;
+  console.log('[play] downloading from ' + media.provider + ' for tmdb ' + id);
+  return { url: media.url, headers: media.headers, providerId: media.providerId };
+}
+
+/**
  * The stream for one episode page. Returns null when no provider answers, which the caller reports rather
  * than opening a website.
  */

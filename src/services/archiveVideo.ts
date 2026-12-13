@@ -54,6 +54,8 @@ export type Episode = {
   still?: string;
   airDate?: string;
   overview?: string;
+  // Sent with the download, for the CDNs that only serve a file with the right referer.
+  headers?: Record<string, string>;
 };
 
 export type VideoItem = {
@@ -625,7 +627,7 @@ async function pump() {
   try {
     await loadSaved();
     await FileSystem.makeDirectoryAsync(videoDir, { intermediates: true });
-    const task = FileSystem.createDownloadResumable(ep.url, dest, {}, (p) => {
+    const task = FileSystem.createDownloadResumable(ep.url, dest, ep.headers ? { headers: ep.headers } : {}, (p) => {
       const total = p.totalBytesExpectedToWrite > 0 ? p.totalBytesExpectedToWrite : ep.size ?? 0;
       if (total <= 0) return;
       const pct = Math.min(99, Math.floor((p.totalBytesWritten / total) * 100));

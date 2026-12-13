@@ -9,6 +9,7 @@ import {
 } from './videoSearch/moviebox';
 import { titleMatches } from './videoSearch/fmhyScrapeScripts';
 import { findTmdbId, searchTmdbTitles, tmdbEpisodes, tmdbItem } from './videoSearch/tmdb';
+import { findLiveChannel, liveItem, searchLive } from './videoSearch/live';
 import { loadCommonsItem, searchCommons } from './videoSearch/commonswiki';
 
 export type VideoKind = 'movies' | 'tv';
@@ -132,6 +133,26 @@ export async function searchVideos(
   // Shows, films, or whatever the sources have.
   want: Want = 'any'
 ): Promise<{ results: VideoResult[]; total: number; info: string; mode: SearchMode }> {
+  if (source === 'live') {
+    // Live is browsed, not looked up: an empty box lists channels, and a query filters the same list.
+    const channels = await searchLive(query, 80);
+    const results = channels.map((channel) => ({
+      id: channel.id,
+      title: channel.title,
+      year: '',
+      runtime: channel.quality ? channel.quality : 'LIVE',
+      publicDomain: false,
+      thumb: '',
+      source: 'Live TV',
+    }));
+    onPartial?.(results.slice());
+    return {
+      total: results.length,
+      results,
+      info: query.trim() ? 'Channels matching "' + query.trim() + '".' : 'Live channels.',
+      mode: 'title',
+    };
+  }
   if (source === 'moviebox') {
     // One keyless TMDB search: every hit carries a poster, a description, a year and the id the
     // resolvers speak, so no site has to be searched and no browser is involved.
@@ -288,8 +309,7 @@ export async function loadVideoItem(id: string, source: VideoSource = 'archive')
   // every season with its episode count, so the show screen is one request and no scraping.
   if (id.startsWith('mb:')) {
     const parts = parseMovieBoxId(id);
-    if (!parts) throw new Error('That catalogue id is not usable.');
-    const detail = await movieBoxDetail(parts.subjectId, parts.detailPath);
+    if (!parts) throw new Error('That catalogue id is not usable.');    const detail = await movieBoxDetail(parts.subjectId, parts.detailPath);
     if (!detail) throw new Error('The catalogue has no seasons for this title.');
     // The catalogue carries no TMDB id, and the resolvers that have a reachable CDN only speak TMDB. One
     // title lookup bridges it, and the id then travels in each episode URL so playback needs no context.
@@ -373,6 +393,12 @@ export async function loadVideoItem(id: string, source: VideoSource = 'archive')
       thumb: info?.poster || '',
       episodes,
     };
+  }
+  // Live: the item is the channel, and its one row is the HLS master itself.
+  if (id.startsWith('live:')) {
+    const channel = findLiveChannel(id);
+    if (!channel) throw new Error('That channel is no longer listed.');
+    return liveItem(channel);
   }
   if (source === 'fmhy') {
     const m = await loadFmhyItem(id);

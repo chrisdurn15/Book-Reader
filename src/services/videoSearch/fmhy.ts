@@ -13,7 +13,7 @@ import { Episode, VideoItem, VideoResult, type SearchMode, type Want } from '../
 import { loadFmhyItemOnDevice, searchFmhyOnDevice } from './fmhyWebView';
 import { episodeLabel, slugId } from './fmhyScrapeScripts';
 
-export type VideoSource = 'archive' | 'commons' | 'fmhy' | 'moviebox';
+export type VideoSource = 'archive' | 'commons' | 'fmhy' | 'moviebox' | 'live';
 
 // Optional remote extractor (fmhy-extractor/server.py). When it is configured it is preferred: it
 // walks the whole frontside list headlessly and is not interrupted by the user navigating away.

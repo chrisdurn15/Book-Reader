@@ -63,6 +63,8 @@ const SOURCES: { key: VideoSource; label: string }[] = [
   // TMDB through a keyless mirror: every hit carries a poster, a description and the id the resolvers
   // take, so no site is searched and no browser is involved.
   { key: 'moviebox', label: 'TMDB' },
+  // Live channels from iptv-org: browsed rather than searched, and played straight from their HLS master.
+  { key: 'live', label: 'Live TV' },
   { key: 'fmhy', label: 'Frontsideo' },
   { key: 'archive', label: 'Internet Archive' },
   { key: 'commons', label: 'Commons' },
@@ -497,8 +499,15 @@ export default function VideosScreen() {
   function selectSource(next: VideoSource) {
     setSource(next);
     if (tab !== 'search') return;
-    // Searching a source stays a decision: with a query in the box it runs that query there, and with
-    // an empty box it clears the list rather than pulling a catalogue nobody asked for.
+    // Live is browsed, not looked up, so picking it with an empty box lists channels; every other source
+    // stays a decision, and an empty box clears the list rather than pulling a catalogue nobody asked for.
+    if (next === 'live') {
+      setResults([]);
+      setTotal(0);
+      setError('');
+      void runSearch(query, 1, next);
+      return;
+    }
     if (query.trim()) void runSearch(query, 1, next);
     else {
       setResults([]);

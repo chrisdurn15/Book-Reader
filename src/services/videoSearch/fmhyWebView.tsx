@@ -19,6 +19,8 @@ import {
   READ_DETAIL_JS,
   READ_PAGE_STATE_JS,
   RETRY_PLAYER_JS,
+  READ_SERVERS_JS,
+  pickServerExpression,
   PROVIDER_TEMPLATES,
   READ_SITE_FINGERPRINT_JS,
   applyEpisodeTemplate,
@@ -1129,9 +1131,29 @@ async function captureStream(pageUrl: string, avoidHosts: string[] = []): Promis
     // No play control on this page.
   }
   const last = await bridge.waitForMedia(8000);
-  if (last) log('stream played after using the play control');
-  else log('no stream anywhere: ' + describeMedia(bridge.seenMedia()));
-  return last;
+  if (last) {
+    log('stream played after using the play control');
+    return last;
+  }
+
+  // The player may be holding its alternatives behind a menu. A dead first server is otherwise
+  // indistinguishable from a site with nothing, which is the mistake this loop exists to stop.
+  const servers = await bridge.evalInPage<string[]>(READ_SERVERS_JS, 4000).catch(() => [] as string[]);
+  if (servers.length > 0) {
+    log('servers offered: ' + servers.join(', '));
+    for (const name of servers.slice(0, 4)) {
+      const picked = await bridge.evalInPage<boolean>(pickServerExpression(name), 3000).catch(() => false);
+      if (!picked) continue;
+      const hit = await bridge.waitForMedia(6000);
+      if (hit) {
+        log('stream played on server "' + name + '"');
+        return hit;
+      }
+      log('server "' + name + '" had nothing');
+    }
+  }
+  log('no stream anywhere: ' + describeMedia(bridge.seenMedia()));
+  return null;
 }
 
 export async function loadFmhyItemOnDevice(id: string): Promise<VideoItem> {

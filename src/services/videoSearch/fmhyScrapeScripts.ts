@@ -496,6 +496,46 @@ export function typeSearchExpression(query: string): string {
 }`;
 }
 
+// A player usually mounts with one server already chosen and keeps the rest behind a menu. A dead first
+// server then looks exactly like "no stream at all" — which is how sites were written off wrongly — so
+// the resolver reads the alternatives the page offers and tries them.
+export const READ_SERVERS_JS = `() => {
+  const out = [];
+  const sel = document.querySelector('select');
+  if (sel) { for (const o of sel.options) { const t = (o.textContent || '').trim(); if (t) out.push(t); } }
+  const nodes = document.querySelectorAll('button,a,li,[class*="server" i],[class*="source" i],[class*="iframe-button" i]');
+  for (const el of nodes) {
+    const t = (el.textContent || '').trim();
+    if (!t || t.length > 40) continue;
+    const cls = (el.className || '').toString();
+    if (!/server|source|vid|embed|original|auto/i.test(t + ' ' + cls)) continue;
+    if (/^(play|watch|share|download|like|subscribe|auto-next|cinema)$/i.test(t)) continue;
+    out.push(t);
+  }
+  return Array.from(new Set(out)).slice(0, 8);
+}`;
+
+export function pickServerExpression(name: string): string {
+  return `() => {
+  const name = ${JSON.stringify(name)};
+  const sel = document.querySelector('select');
+  if (sel) {
+    for (const o of sel.options) {
+      if ((o.textContent || '').trim() !== name) continue;
+      sel.value = o.value;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+  }
+  const nodes = document.querySelectorAll('button,a,li,[class*="server" i],[class*="source" i],[class*="iframe-button" i]');
+  for (const el of nodes) {
+    if ((el.textContent || '').trim() !== name) continue;
+    try { el.click(); return true; } catch (e) {}
+  }
+  return false;
+}`;
+}
+
 // Some frontsides only show a "Play" control on the detail page and then swap in the player. The label
 // pass finds ones that say so; the selector pass finds the many that don't — hydrahd's player is an
 // 80x80 `.video-play-button` with no text at all, and pressing it is what mounts the provider iframe

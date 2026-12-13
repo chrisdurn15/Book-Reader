@@ -698,6 +698,15 @@ function coversEverything(detail: FrontsideDetail): boolean {
   return seasons.size >= 2 || episodes.length >= 8;
 }
 
+/**
+ * Is this source cheap and complete enough to be worth using? hydrahd is the cautionary case: it lists
+ * every season, but shows no picture and needs a play overlay plus a server menu before anything streams,
+ * which is more work than a source that plays on arrival. A source has to be able to show the title.
+ */
+function worthUsing(detail: FrontsideDetail, hasPoster: boolean): boolean {
+  return coversEverything(detail) && hasPoster;
+}
+
 export async function searchFmhyOnDevice(
   query: string,
   limit = 5,
@@ -711,21 +720,34 @@ export async function searchFmhyOnDevice(
 
   // fmhy's curated list first, bundled fallback second. Cached for a day by fmhySources.
   const frontsides = await getFrontsides();
+  // Drop sources that keep costing us for nothing: a site that has failed to play twice recently and
+  // never played is not worth a search slot, whatever it lists. Sites with no record are kept.
+  const knowledge = await getSiteKnowledge().catch(() => null);
+  const usable = frontsides.filter((s) => {
+    const rec = knowledge?.stats[s.domain];
+    if (!rec) return true;
+    const recent = Date.now() - rec.at < 30 * 60 * 1000;
+    return !(recent && rec.bad >= 2 && rec.ok === 0);
+  });
+  if (usable.length < frontsides.length) {
+    log('skipping ' + (frontsides.length - usable.length) + ' source(s) that only cost us');
+  }
   // A title searched before starts with the site that answered completely last time, so a repeat
   // search finishes on its first site instead of walking the list.
   const preferred = await preferredSiteFor(q).catch(() => null);
-  const preferredHere = preferred && frontsides.some((s) => s.domain === preferred) ? preferred : null;
+  const preferredHere = preferred && usable.some((s) => s.domain === preferred) ? preferred : null;
   const ordered = preferredHere
-    ? [...frontsides].sort((a, b) => (b.domain === preferredHere ? 1 : 0) - (a.domain === preferredHere ? 1 : 0))
-    : frontsides;
+    ? [...usable].sort((a, b) => (b.domain === preferredHere ? 1 : 0) - (a.domain === preferredHere ? 1 : 0))
+    : usable;
   if (preferredHere) log('starting with ' + preferredHere + ', which had "' + q + '" before');
 
   return bridge.run(async () => {
     const results: VideoResult[] = [];
     const tried: string[] = [];
     let opened = 0;
-    // Set once a site has answered with the whole title; nothing later can improve on that.
-    let complete = false;
+    // How much each result actually covers, so the listing with the most episodes can be returned first
+    // and remembered for this title.
+    const coverage = new Map<string, { episodes: number; domain: string; poster: boolean }>();
     // Whole-search budget: typing into a box plus three URL patterns per site can add up.
     const deadline = Date.now() + 60000;
 
@@ -853,7 +875,9 @@ export async function searchFmhyOnDevice(
           }
           const id = slugId(detail.title || card.title, q);
           if (results.some((r) => r.id === id)) continue;
+          const poster = card.thumb || detail.thumb || '';
           details.set(id, detail);
+          coverage.set(id, { episodes: detail.episodes.length, domain: fs.domain, poster: !!poster });
           results.push({
             id,
             title: detail.title || card.title,
@@ -861,15 +885,22 @@ export async function searchFmhyOnDevice(
             runtime: '',
             publicDomain: false,
             // The poster the site's own card showed: without it the row is blank.
-            thumb: card.thumb || detail.thumb || '',
+            thumb: poster,
             kind: card.kind === 'show' ? 'show' : card.kind === 'movie' ? 'movie' : detail.episodes.length > 0 ? 'show' : undefined,
           });
-          // The first site that covers the whole title is the one to use, and to come back to: nothing
-          // later in the list can beat a complete answer, so the search stops here.
-          if (coversEverything(detail)) {
-            log(fs.domain + ' has the whole of "' + q + '"; stopping the search here');
-            void noteTitleSite(q, fs.domain).catch(() => {});
-            complete = true;
+          // One good card from this site is enough; the next site may have more episodes, so the
+          // search carries on and the listing with the most episodes is the one returned first.
+          if (worthUsing(detail, !!poster)) {
+            log(
+              fs.domain +
+                ' lists the whole of "' +
+                q +
+                '" (' +
+                detail.episodes.length +
+                ' episodes' +
+                (poster ? '' : ', no picture') +
+                ')',
+            );
             break;
           }
           tried.push(fs.name + ': partial (' + detail.episodes.length + ' episodes)');
@@ -877,7 +908,24 @@ export async function searchFmhyOnDevice(
           tried.push(fs.name + ' detail: ' + messageOf(e));
         }
       }
-      if (complete) break;
+    }
+
+    // Best listing first: the source that shows the most episodes is the one worth opening, and it is
+    // the one remembered for this title. A source with no picture loses to one with a picture.
+    results.sort((a, b) => {
+      const ca = coverage.get(a.id);
+      const cb = coverage.get(b.id);
+      const pa = ca?.poster ? 1 : 0;
+      const pb = cb?.poster ? 1 : 0;
+      return (cb?.episodes ?? 0) - (ca?.episodes ?? 0) || pb - pa;
+    });
+    const best = results.find((r) => {
+      const c = coverage.get(r.id);
+      return c?.poster;
+    });
+    const bestInfo = best ? coverage.get(best.id) : undefined;
+    if (best && bestInfo) {
+      void noteTitleSite(q, bestInfo.domain).catch(() => {});
     }
 
     if (results.length === 0 && tried.length === 0) tried.push('no frontside could be loaded');

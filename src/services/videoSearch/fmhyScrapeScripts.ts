@@ -30,7 +30,9 @@ export const FRONTSIDES: Frontside[] = [
   { name: 'movienig', domain: 'movienig.ht', searchPath: '/search?q=' },
 ];
 
-export type FrontsideCard = { id: string; title: string; year: string };
+// A result card. `thumb` is the poster the site itself renders, and `kind` is what its URL says the
+// title is ('movie' | 'show' | '' when the route does not say), so the list can label it.
+export type FrontsideCard = { id: string; title: string; year: string; thumb?: string; kind?: string };
 // One episode link from a show's page ("/watch/tv/326?season=2&episode=5"). The site's own player
 // page, not a stream: playing it means reading the stream out of that page first.
 export type FrontsideEpisode = { url: string; title: string };
@@ -87,7 +89,11 @@ export function playerUrls(urls: unknown): string[] {
 // interchangeable: cinemaos.live/.tech/.me answered with a Cloudflare check while cinemaos.in played.
 // Entries are ordered so each list item's own link comes before its mirrors.
 
-export const SOURCE_SECTIONS = ['stream-aggregators', 'p-stream-forks', 'dedicated-server', 'multi-server'];
+// Which sections of fmhy.net/video are scraped. The multi-server section only: the full list is 246
+// hosts, and walking it made a search slow enough to be useless, while the sites that actually played
+// live here. The players they embed are in PROVIDER_TEMPLATES, which the retry uses directly, so
+// coverage costs nothing where it matters. Widen this list if breadth ever matters more than speed.
+export const SOURCE_SECTIONS = ['multi-server'];
 
 // Hosts that are directories, social links or DRM services rather than scrapeable frontends.
 const BLOCKED_HOSTS = [
@@ -321,12 +327,40 @@ export function slugId(title: string, fallback: string): string {
 // NOTE: the scripts below are plain ECMAScript evaluated inside the frontside page. Keep them free
 // of TypeScript and of app helpers.
 
-// Port of _SEARCH_JS: read the rendered result cards.
+// Port of _SEARCH_JS: read the rendered result cards. The poster is taken from the card's own <img>,
+// because a result with no picture is a blank row in the app and these grids always render one.
 export const READ_CARDS_JS = `() => {
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
   const cards = [];
   const seen = new Set();
-  const add = (id, title, year) => {
+  const posterOf = (node) => {
+    if (!node) return '';
+    const img = node.tagName === 'IMG' ? node : node.querySelector('img');
+    if (!img) return '';
+    let src = img.getAttribute('src') || img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || '';
+    if (!src) {
+      const set = img.getAttribute('srcset') || img.getAttribute('data-srcset') || '';
+      src = (set.split(',')[0] || '').trim().split(' ')[0];
+    }
+    if (!src || /^data:/i.test(src)) return '';
+    try { return new URL(src, location.href).href; } catch (e) { return src; }
+  };
+  const kindOf = (id) => {
+    const s = String(id).toLowerCase();
+    if (/\\/(tv|series|show)\\//.test(s) || /tmdb-tv-/.test(s)) return 'show';
+    if (/\\/movie\\//.test(s) || /tmdb-movie-/.test(s)) return 'movie';
+    return '';
+  };
+  // Buttons that look like cards because they are links with an icon: "Play", "More Info", a platform
+  // logo. They are not results, and a list of them is what made a search look empty of real titles.
+  const UI_WORD = /^(play|watch( now)?|more info|info|details|add to (list|watchlist|favorites)|browse( .*)?|trailer|see all|view all|show all|sign in|log in|home|movies|tv|shows|search|menu|share|download|close|next|back)$/i;
+  const isUiCard = (title, thumb) => {
+    const t = String(title || '').trim();
+    if (UI_WORD.test(t)) return true;
+    if (/\\.svg(?:\\?|$)/i.test(thumb || '')) return true;
+    return false;
+  };
+  const add = (id, title, year, thumb) => {
     if (!id) return;
     id = String(id).split('?')[0].split('#')[0].trim().replace(/\\/$/, '');
     if (!id) return;
@@ -340,8 +374,15 @@ export const READ_CARDS_JS = `() => {
         .replace(/[-_]+/g, ' ');
     }
     if (seen.has(id)) return;
+    if (isUiCard(title, thumb)) return;
     seen.add(id);
-    cards.push({ id, title: String(title).trim().replace(/\\s+/g, ' ').slice(0, 80), year: year || '' });
+    cards.push({
+      id,
+      title: String(title).trim().replace(/\\s+/g, ' ').slice(0, 80),
+      year: year || '',
+      thumb: thumb || '',
+      kind: kindOf(id),
+    });
   };
   // 1) The cards the frontsides mark up explicitly (same selector as engine.py).
   $$('[data-media-card="true"]').forEach((c) => {
@@ -353,7 +394,7 @@ export const READ_CARDS_JS = `() => {
     if (!title) { try { title = c.textContent || ''; } catch (e) {} }
     if (!title || !href) return;
     if (title.replace(/\\d+/g, '') === title && /^(Home|Menu|Movies|TV|Shows|Login|Search|Results|Discover)/i.test(title)) return;
-    add(href, title, '');
+    add(href, title, '', posterOf(c));
   });
   // 2) Fallback for sites that changed their markup: poster/title links, not just known routes.
   //    Many SPAs render results as <a><img alt="Title"></a> with arbitrary paths.
@@ -372,7 +413,7 @@ export const READ_CARDS_JS = `() => {
       if (!title) title = a.textContent || '';
       title = String(title).trim().replace(/\\s+/g, ' ');
       // An empty title is fine: add() derives one from the URL slug.
-      add(href, title, '');
+      add(href, title, '', posterOf(img || a));
     });
   }
   return cards.slice(0, 24);

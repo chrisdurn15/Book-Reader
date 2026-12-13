@@ -28,11 +28,10 @@ import {
   type SavedVideo,
   type VideoItem,
   type SearchMode,
-  type VideoKind,
   type VideoResult,
 } from '../services/archiveVideo';
 
-type Tab = VideoKind | 'saved';
+type Tab = 'search' | 'saved';
 // `needsStream` marks a row whose URI is a frontside player page: the stream is read out of it in
 // the hidden browser first, and only then handed to the app's own player. `show`/`season`/`episode`
 // say which episode this is, so the same one can be looked for on another site when this one has
@@ -46,9 +45,9 @@ type Track = {
   season?: number | null;
   episode?: number | null;
 };
+// One list, both kinds: films and shows are searched together and each row says which it is.
 const TABS: { key: Tab; label: string }[] = [
-  { key: 'movies', label: 'Movies' },
-  { key: 'tv', label: 'TV shows' },
+  { key: 'search', label: 'Search' },
   { key: 'saved', label: 'Saved' },
 ];
 const SOURCES: { key: VideoSource; label: string }[] = [
@@ -117,7 +116,7 @@ export default function VideosScreen() {
   const theme = THEMES[(params.theme as ThemeKey) in THEMES ? (params.theme as ThemeKey) : 'paper'];
   const insets = useSafeAreaInsets();
 
-  const [tab, setTab] = useState<Tab>('movies');
+  const [tab, setTab] = useState<Tab>('search');
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<VideoResult[]>([]);
   const [total, setTotal] = useState(0);
@@ -155,6 +154,9 @@ export default function VideosScreen() {
   const playToken = useRef(0);
   const probeSeq = useRef(0);
   const probeWaiters = useRef(new Map<string, (state: PlayerProbe | null) => void>());
+  // Pages whose stream was refused once and re-read. These CDNs answer 429 to a burst (the hidden
+  // browser has just fetched the same file), and a fresh capture comes back with a new signature.
+  const reread = useRef(new Set<string>());
 
   useEventListener(player, 'statusChange', ({ status, error }) => {
     if (status === 'error') {
@@ -165,16 +167,31 @@ export default function VideosScreen() {
       setWantPlay(false);
       player.play();
     }
-    // A stream read out of a site can still be refused by its CDN (expired signature, hotlink
-    // check). Drop the remembered URL so the next attempt reads a fresh one, and show the site's
-    // own page meanwhile, since that is the only thing left that plays it.
+    // A stream read out of a site can still be refused by its CDN: an expired signature, a hotlink
+    // check, or a rate limit because the hidden browser fetched the same file moments ago. Reading it
+    // again gets a new signature, so try that once before giving up on the app's own player.
     if (status === 'error' && nowPlaying?.needsStream && !webPage) {
-      console.log('[fmhy] falling back to the site page ' + nowPlaying.uri);
-      forgetFmhyStream(nowPlaying.uri);
+      const uri = nowPlaying.uri;
+      forgetFmhyStream(uri);
+      const tracks = playlist?.tracks;
+      const index = playlist?.index ?? 0;
+      if (tracks && !reread.current.has(uri)) {
+        reread.current.add(uri);
+        console.log('[fmhy] stream refused; reading it again once ' + uri);
+        setWantPlay(false);
+        setResolving('Retrying the source…');
+        // A rate limit is per second, so give it a moment before asking for a new signature.
+        const mine = playToken.current;
+        setTimeout(() => {
+          if (playToken.current === mine) void play(tracks, index);
+        }, 1800);
+        return;
+      }
+      console.log('[fmhy] falling back to the site page ' + uri);
       setWantPlay(false);
       setResolving('');
       setWebState('loading');
-      setWebPage(nowPlaying.uri);
+      setWebPage(uri);
     }
   });
 
@@ -364,24 +381,25 @@ export default function VideosScreen() {
 
   const savedByKey = useMemo(() => new Map(saved.map((s) => [s.key, s])), [saved]);
 
-  function runSearch(kind: VideoKind, q: string, nextPage = 1, src: VideoSource = source) {
+  function runSearch(q: string, nextPage = 1, src: VideoSource = source) {
     setLoading(true);
     setError('');
     if (nextPage === 1) setResults([]);
-    return fetchResults(++searchId.current, kind, q, nextPage, src);
+    return fetchResults(++searchId.current, q, nextPage, src);
   }
 
-  async function fetchResults(id: number, kind: VideoKind, q: string, nextPage: number, source: VideoSource) {
+  async function fetchResults(id: number, q: string, nextPage: number, source: VideoSource) {
     try {
       // Ask the chosen source first, then fall back to the other free one. 'fmhy' is never
       // substituted in or out silently: it needs the extractor server, and quietly searching
       // Archive instead is what made every search look like an Internet Archive search.
       const order: VideoSource[] =
         source === 'fmhy' ? [] : (['archive', 'commons'] as VideoSource[]).filter((s) => s !== source);
-      let r = await searchVideos(q, kind, nextPage, mode, source);
+      // One search covers films and shows: each result carries its own `kind` for the label.
+      let r = await searchVideos(q, 'movies', nextPage, mode, source);
       for (const s of order) {
         if (r.results.length > 0) break;
-        r = await searchVideos(q, kind, nextPage, mode, s);
+        r = await searchVideos(q, 'movies', nextPage, mode, s);
       }
       if (id !== searchId.current) return;
       setResults((prev) => (nextPage === 1 ? r.results : prev.concat(r.results.filter((x) => !prev.some((p) => p.id === x.id)))));
@@ -400,14 +418,14 @@ export default function VideosScreen() {
 
   // Show the most watched films until the person searches.
   useEffect(() => {
-    void fetchResults(++searchId.current, 'movies', '', 1, 'archive');
+    void fetchResults(++searchId.current, '', 1, 'archive');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function selectTab(next: Tab) {
     if (next === tab) return;
     setTab(next);
-    if (next !== 'saved') void runSearch(next, query);
+    if (next === 'search') void runSearch(query);
   }
 
 
@@ -415,7 +433,7 @@ export default function VideosScreen() {
     setSource(next);
     // Pass `next` through: setSource is async, so runSearch would otherwise still see the old source
     // and silently re-run the previous search.
-    if (tab !== 'saved') void runSearch(tab, query, 1, next);
+    if (tab === 'search') void runSearch(query, 1, next);
   }
 
   async function openItem(id: string) {
@@ -587,6 +605,7 @@ export default function VideosScreen() {
 
   function stopPlaying() {
     playToken.current++;
+    reread.current.clear();
     setWantPlay(false);
     player.pause();
     setPlaylist(null);
@@ -893,8 +912,8 @@ export default function VideosScreen() {
               <TextInput
                 value={query}
                 onChangeText={setQuery}
-                onSubmitEditing={() => void runSearch(tab, query)}
-                placeholder={tab === 'tv' ? 'Search classic TV' : 'Search movies'}
+                onSubmitEditing={() => void runSearch(query)}
+                placeholder="Search movies & shows"
                 placeholderTextColor={theme.muted}
                 returnKeyType="search"
                 autoCorrect={false}
@@ -924,7 +943,7 @@ export default function VideosScreen() {
               contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
               onEndReachedThreshold={0.6}
               onEndReached={() => {
-                if (!loading && results.length > 0 && results.length < total) void runSearch(tab, query, page + 1);
+                if (!loading && results.length > 0 && results.length < total) void runSearch(query, page + 1);
               }}
               renderItem={({ item: r }) => (
                 <Pressable onPress={() => void openItem(r.id)} style={[styles.resultRow, { borderColor: theme.muted + '22' }]}>
@@ -934,7 +953,14 @@ export default function VideosScreen() {
                       {r.title}
                     </Text>
                     <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 13, marginTop: 3 }}>
-                      {[r.year, r.runtime, r.publicDomain ? 'Public domain' : ''].filter(Boolean).join(' · ')}
+                      {[
+                        r.kind === 'show' ? 'Show' : r.kind === 'movie' ? 'Film' : '',
+                        r.year,
+                        r.runtime,
+                        r.publicDomain ? 'Public domain' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </Text>
                   </View>
                 </Pressable>

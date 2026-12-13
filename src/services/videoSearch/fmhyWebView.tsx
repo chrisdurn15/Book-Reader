@@ -726,7 +726,9 @@ export async function searchFmhyOnDevice(
             year: detail.year || card.year || '',
             runtime: '',
             publicDomain: false,
-            thumb: detail.thumb || '',
+            // The poster the site's own card showed: without it the row is blank.
+            thumb: card.thumb || detail.thumb || '',
+            kind: card.kind === 'show' ? 'show' : card.kind === 'movie' ? 'movie' : detail.episodes.length > 0 ? 'show' : undefined,
           });
         } catch (e) {
           tried.push(fs.name + ' detail: ' + messageOf(e));

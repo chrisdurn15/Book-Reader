@@ -14,6 +14,9 @@ export type VideoResult = {
   runtime: string;
   publicDomain: boolean;
   thumb: string;
+  // What this is, so one search can list films and shows together and still label each row. Unset
+  // when nothing knows: the archive says so through its collection, a frontside through its URL.
+  kind?: 'movie' | 'show';
 };
 
 export type Episode = {
@@ -129,12 +132,16 @@ export async function searchVideos(
   }
   const asked: string[] = [];
   const terms = cleanQuery(query);
-  const cols = (kind === 'tv' ? TV_COLLECTIONS : MOVIE_COLLECTIONS).join(' OR ');
+  // One search for films and shows together: the archive says which each item is through its
+  // collection, so `kind` no longer narrows the query. It stays in the signature because the screen
+  // still has to tell the player what it opened.
+  const cols = [...MOVIE_COLLECTIONS, ...TV_COLLECTIONS].join(' OR ');
+  const tvCols = new Set(TV_COLLECTIONS.map((c) => c.toLowerCase()));
   const base = `mediatype:movies AND collection:(${cols}) AND -access-restricted-item:true`;
   const run = async (q: string) => {
     const params = [
       'q=' + encodeURIComponent(q),
-      ...['identifier', 'title', 'year', 'runtime', 'licenseurl'].map((f) => 'fl%5B%5D=' + f),
+      ...['identifier', 'title', 'year', 'runtime', 'licenseurl', 'collection'].map((f) => 'fl%5B%5D=' + f),
       'sort%5B%5D=' + encodeURIComponent('downloads desc'),
       'rows=' + PAGE_SIZE,
       'page=' + page,
@@ -160,13 +167,18 @@ export async function searchVideos(
           runtime: first(d.runtime),
           publicDomain: isPublicDomain(d.licenseurl),
           thumb: 'https://archive.org/services/img/' + encodeURIComponent(String(d.identifier)),
+          kind: (Array.isArray(d.collection) ? d.collection : [d.collection])
+            .map((c: unknown) => String(c).toLowerCase())
+            .some((c: string) => tvCols.has(c))
+            ? ('show' as const)
+            : ('movie' as const),
         })),
     };
   };
-  // With no search words, show the most watched full-length films (or shows) rather than short clips.
+  // With no search words, show the most watched full-length films and shows rather than short clips.
   const info = () => 'Searched for "' + terms + '" (typed: "' + query.trim() + '"): ' + asked.join(', ');
   if (!terms) {
-    const r = await run(kind === 'tv' ? base : base.replace(/collection:\([^)]*\)/, 'collection:(feature_films)'));
+    const r = await run(base);
     return { ...r, info: info(), mode: 'title' };
   }
   if (page > 1) {

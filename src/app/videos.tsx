@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { videoTheme } from '../constants/videoTheme';
+import { AppTabBar, TAB_BAR_HEIGHT } from '../components/AppTabBar';
 import { avoidStreamHost, forgetStream, resolveDownloadStream, resolveStream, type ResolvedStream } from '../services/videoSearch/playback';
 import { noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
 import { openDecks, shuffleShelf, type Deck, type DeckItem } from '../services/decks';
@@ -1154,7 +1155,7 @@ export default function VideosScreen() {
             renderItem={renderRow}
             ListHeaderComponent={item ? itemHeader(item) : undefined}
             extraData={[dl, saved, nowPlaying, descOpen, vt]}
-            contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+            contentContainerStyle={{ paddingBottom: insets.bottom + 24 + TAB_BAR_HEIGHT }}
           />
         )
       ) : (
@@ -1235,7 +1236,7 @@ export default function VideosScreen() {
               keyExtractor={(v) => v.key}
               renderItem={renderSaved}
               extraData={[nowPlaying, vt]}
-              contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+              contentContainerStyle={{ paddingBottom: insets.bottom + 24 + TAB_BAR_HEIGHT }}
               ListEmptyComponent={
                 <Text style={{ color: vt.muted, textAlign: 'center', padding: 32 }}>
                   {activeDownloads ? 'Downloading ' + activeDownloads + ' video(s)…' : 'Videos you download appear here and play without internet.'}
@@ -1247,7 +1248,7 @@ export default function VideosScreen() {
               data={resultRows}
               keyExtractor={(row) => (row.type === 'site' ? 'site:' + row.name : row.r.id)}
               keyboardShouldPersistTaps="handled"
-              contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+              contentContainerStyle={{ paddingBottom: insets.bottom + 24 + TAB_BAR_HEIGHT }}
               onEndReachedThreshold={0.6}
               onEndReached={() => {
                 if (!loading && results.length > 0 && results.length < total) void runSearch(query, page + 1);
@@ -1370,9 +1371,14 @@ export default function VideosScreen() {
         </View>
       ) : null}
 
-      {/* Hidden browser that runs the frontsideo DOM scripts on device (iOS + Android only). It is
-          last so that the panel it shows for a human check is drawn over the list, not under it. */}
-      
+      {/* The app shell: three places, one bar. Hidden while something is playing or a site page is open,
+          so the bar never sits under a video or in the way of a player control. */}
+      {!nowPlaying && !webPage && (
+        <AppTabBar
+          active="videos"
+          palette={{ bg: vt.bg, text: vt.text, muted: vt.muted, accent: vt.accent, hairline: vt.hairline }}
+        />
+      )}
     </View>
   );
 }

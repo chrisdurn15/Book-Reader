@@ -17,7 +17,7 @@ import {
   Platform,
 } from 'react-native';
 import { getRandomUserAgent } from '../constants/network';
-import { Stack, router } from 'expo-router';
+import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -26,6 +26,7 @@ import { ZLIBRARY_MIRRORS } from '../constants/mirrors';
 import { libgenMirrorList, resolveLibgenFile, searchLibgenRows, type LibgenRow } from '../services/libgen';
 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AppTabBar, TAB_BAR_HEIGHT } from '../components/AppTabBar';
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
@@ -2388,6 +2389,13 @@ export default function ReaderScreen() {
   const [listSize, setListSize] = useState({ w: 0, h: 0 });
   const [menuMounted, setMenuMounted] = useState(false);
   const [panel, setPanel] = useState<null | 'library' | 'search'>(null);
+  // The tab bar's "Find" item is the same screen with its search panel open, so the bar can reach it
+  // without a route of its own.
+  const routeParams = useLocalSearchParams<{ panel?: string }>();
+  useEffect(() => {
+    if (routeParams.panel === 'search') setPanel('search');
+    else if (routeParams.panel === 'library') setPanel('library');
+  }, [routeParams.panel]);
   const [library, setLibrary] = useState<LibBook[]>([]);
   const [query, setQuery] = useState('');
   const [enabled, setEnabled] = useState<Record<SourceKey, boolean>>({
@@ -3275,8 +3283,11 @@ export default function ReaderScreen() {
 
       {!panel && !status && !error && !book && (
         <View style={[styles.center, { alignItems: 'stretch', justifyContent: 'center', gap: 0 }]}>
-          <Text style={{ color: theme.text, fontSize: 30, fontWeight: '700', textAlign: 'center', marginBottom: 6 }}>Book Reader</Text>
-          <Text style={[styles.hint, { color: theme.muted, marginBottom: 28 }]}>Open a PDF or EPUB, or find a free book.</Text>
+          {/* The wordmark is the only thing that needs saying: the buttons below already explain
+              themselves, and a sentence telling someone to open a book before they can is noise. */}
+          <Text style={{ color: theme.text, fontSize: 32, fontWeight: '700', textAlign: 'center', letterSpacing: -0.4, marginBottom: 32 }}>
+            Book Reader
+          </Text>
           {wideButton('Open a file', pickPdf, true)}
           {wideButton('Library', () => setPanel('library'))}
           {wideButton('Find books', () => setPanel('search'))}
@@ -3652,6 +3663,14 @@ export default function ReaderScreen() {
             </ScrollView>
           </Animated.View>
         </View>
+      )}
+
+      {/* The app shell: three places, one bar. Hidden while a book is open so reading stays immersive. */}
+      {!book && (
+        <AppTabBar
+          active={panel === 'search' ? 'find' : 'books'}
+          palette={{ bg: theme.bg, text: theme.text, muted: theme.muted, accent: theme.text, hairline: theme.muted + '44' }}
+        />
       )}
     </View>
   );

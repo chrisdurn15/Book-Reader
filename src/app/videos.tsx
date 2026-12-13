@@ -10,6 +10,13 @@ import { HomeButton } from '../components/HomeButton';
 import { avoidStreamHost, forgetStream, resolveDownloadStream, resolveStream, type ResolvedStream } from '../services/videoSearch/playback';
 import { isPlaylist, noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
 import { MODE_LABEL, cycleShelf, openDecks, type Deck, type DeckItem } from '../services/decks';
+import {
+  continueWatching,
+  flushProgress,
+  noteProgress,
+  remainingLabel,
+  type WatchEntry,
+} from '../services/watchProgress';
 
 import {
   cancelDownload,
@@ -49,6 +56,8 @@ type Track = {
   show?: string;
   season?: number | null;
   episode?: number | null;
+  // What the row already knew about its length, so a resume card has a denominator before the stream does.
+  duration?: number | null;
 };
 // One list, both kinds: films and shows are searched together and each row says which it is.
 //
@@ -145,6 +154,11 @@ export default function VideosScreen() {
   // The home shelves: the screen opens onto content rather than onto a menu (VIDEOS-HOME-SPEC.md).
   // Two of them, one per kind: twenty shows and twenty films.
   const [decks, setDecks] = useState<Deck[]>([]);
+  // Where the person got to, per episode key: the shelf at the top and the bars on the episode rows.
+  const [watched, setWatched] = useState<WatchEntry[]>([]);
+  // A position to seek to once the player is ready, and an episode key to start once the item loads.
+  const pendingSeek = useRef<number | null>(null);
+  const pendingPlayKey = useRef('');
   const [deckLoading, setDeckLoading] = useState(true);
   // The directory sheet, opened from the trailing segment of the search bar.
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -239,6 +253,17 @@ export default function VideosScreen() {
     }
     if (status === 'readyToPlay') {
       settleAudioLanguage();
+      // A resume position is only meaningful once the player can accept a seek.
+      if (pendingSeek.current != null) {
+        const at = pendingSeek.current;
+        pendingSeek.current = null;
+        try {
+          player.currentTime = at;
+        } catch {
+          // Seeking before the asset is ready is not fatal; playback simply starts at the beginning.
+        }
+      }
+      player.timeUpdateEventInterval = 1;
     }
     if (status === 'readyToPlay' && wantPlay) {
       setWantPlay(false);
@@ -279,9 +304,53 @@ export default function VideosScreen() {
 
   // A captured stream can be accepted by the player and then never run, because the CDN refuses the
   // segments rather than the playlist. Say whether it actually started, not just whether it loaded.
+  /**
+   * Progress, recorded while it is happening.
+   *
+   * `timeUpdate` fires on the player's own interval, so the position is always fresh without a timer of our
+   * own. The entry carries the item as well as the episode, because a continue card has to reopen the *show*
+   * and then the right episode — an episode key alone cannot be turned back into an item.
+   */
+  useEventListener(player, 'timeUpdate', ({ currentTime }) => {
+    const track = nowPlaying;
+    // Without an item there is nothing to reopen later, so a position recorded here could never be resumed.
+    if (!track || currentTime < 5 || !item?.id) return;
+    const seconds = track.duration ?? player.duration ?? 0;
+    noteProgress({
+      key: track.key,
+      itemId: item?.id ?? '',
+      title: track.show || item?.title || track.title,
+      subtitle:
+        track.season != null && track.episode != null
+          ? epLabel(track.season, track.episode) + (track.title ? ' · ' + track.title.split(' · ').pop() : '')
+          : 'Film',
+      poster: item?.thumb ?? '',
+      season: track.season ?? null,
+      episode: track.episode ?? null,
+      positionSec: Math.round(currentTime),
+      durationSec: Math.round(seconds),
+    });
+  });
+
   useEventListener(player, 'playingChange', ({ isPlaying }) => {
     if (isPlaying && nowPlaying?.needsStream) console.log('[play] stream is playing');
   });
+
+  /**
+   * A continue card asks for the item first and the episode second: the card knows an episode key, and the
+   * item is what turns that key back into a playable row. So the key is parked, and this plays it once the
+   * item arrives.
+   */
+  useEffect(() => {
+    const wanted = pendingPlayKey.current;
+    if (!wanted || !item) return;
+    const episode = item.episodes.find((e) => e.key === wanted);
+    if (!episode) return;
+    pendingPlayKey.current = '';
+    playEpisode(episode);
+    // playEpisode closes over the item this effect has just received.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item]);
 
   useEffect(() => {
     const wanted = typeof routeParams.open === 'string' ? routeParams.open : '';
@@ -300,6 +369,7 @@ export default function VideosScreen() {
     loadVideoPrefs().then((p) => alive && setAutoplay(p.autoplay));
     // The shelves are chosen per mount, never per render, so scrolling or opening the player cannot
     // change them.
+    void continueWatching().then((entries) => alive && setWatched(entries));
     void openDecks()
       .then((found) => {
         if (!alive) return;
@@ -579,8 +649,16 @@ export default function VideosScreen() {
         show: item.title,
         season: e.season,
         episode: e.episode,
+        duration: e.seconds,
       };
     });
+    // An episode that was left part-way through starts where it was left.
+    const stored = watched.find((w) => w.key === ep.key);
+    if (stored && stored.durationSec > 0 && stored.positionSec > 10 && stored.positionSec < stored.durationSec - 45) {
+      pendingSeek.current = stored.positionSec;
+    } else {
+      pendingSeek.current = null;
+    }
     void play(tracks, Math.max(0, tracks.findIndex((t) => t.key === ep.key)));
   }
 
@@ -600,6 +678,8 @@ export default function VideosScreen() {
   function stopPlaying() {
     playToken.current++;
     reread.current.clear();
+    // Leaving is the last chance to record where it got to.
+    void flushProgress().then(() => continueWatching().then(setWatched));
     setWantPlay(false);
     player.pause();
     setPlaylist(null);
@@ -869,10 +949,79 @@ export default function VideosScreen() {
         </Text>
       );
     }
+    // Continue watching sits above the shelves, because the one thing a person is most likely to want is the
+    // thing they were already in the middle of.
+    const resumeRail = watched.length > 0 && (
+      <View style={{ marginBottom: 20 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, marginBottom: 10 }}>
+          <Text
+            numberOfLines={1}
+            style={[styles.label, { color: vt.muted, flex: 1, paddingHorizontal: 0, marginTop: 0, marginBottom: 0 }]}
+          >
+            CONTINUE WATCHING
+          </Text>
+        </View>
+        <FlatList
+          horizontal
+          data={watched.filter((entry) => entry.itemId)}
+          keyExtractor={(entry) => entry.key}
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ paddingHorizontal: 18 }}
+          initialNumToRender={4}
+          windowSize={4}
+          renderItem={({ item: entry }) => {
+            const pct = entry.durationSec > 0 ? Math.min(99, Math.round((entry.positionSec / entry.durationSec) * 100)) : 0;
+            return (
+              <Pressable
+                onPress={() => {
+                  pendingPlayKey.current = entry.key;
+                  void openItem(entry.itemId);
+                }}
+                style={{ width: RAIL_CARD_WIDTH, marginRight: 12 }}
+                accessibilityRole="button"
+                accessibilityLabel={'Continue ' + entry.title + ', ' + entry.subtitle}
+              >
+                <View style={[styles.deckArt, { backgroundColor: vt.surface, borderColor: vt.hairline }]}>
+                  {entry.poster ? (
+                    <Image source={{ uri: entry.poster }} style={{ width: '100%', height: '100%' }} />
+                  ) : (
+                    <Text style={{ color: vt.muted, fontWeight: '800', fontSize: 22 }}>
+                      {entry.title.slice(0, 2).toUpperCase()}
+                    </Text>
+                  )}
+                  <View pointerEvents="none" style={styles.deckFade}>
+                    {Array.from({ length: 8 }).map((_, i) => (
+                      <View key={i} style={{ flex: 1, backgroundColor: 'rgba(8,9,12,' + (0.055 * (i + 1)).toFixed(3) + ')' }} />
+                    ))}
+                  </View>
+                  <View style={styles.deckTitleBox} pointerEvents="none">
+                    <Text numberOfLines={1} style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>
+                      {entry.title}
+                    </Text>
+                    <Text numberOfLines={1} style={{ color: '#D8DCE6', fontSize: 11, marginTop: 2 }}>
+                      {entry.subtitle}
+                    </Text>
+                  </View>
+                  {/* How far in, said as a bar as well as in words. */}
+                  <View style={styles.resumeTrack}>
+                    <View style={[styles.resumeFill, { width: pct + '%' }]} />
+                  </View>
+                </View>
+                <Text numberOfLines={1} style={{ color: vt.muted, fontSize: 11, marginTop: 5 }}>
+                  {remainingLabel(entry)}
+                </Text>
+              </Pressable>
+            );
+          }}
+        />
+      </View>
+    );
+
     // One rail per shelf, each swiped sideways. A rail shows five posters and hints at the rest, where a
     // grid of pairs showed four and pushed every other shelf below the fold.
     return (
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 12 }}>
+        {resumeRail}
         {decks.map((shelf) => (
           <View key={shelf.id} style={{ marginBottom: 20 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, marginBottom: 10 }}>
@@ -1029,7 +1178,16 @@ export default function VideosScreen() {
     // two lines of synopsis when there is one. A missing still falls back to the show's poster, so the list
     // never shows a grey hole.
     const still = ep.still || item?.thumb || '';
-    const meta = [shortDate(ep.airDate), formatDuration(ep.seconds), formatSize(ep.size)].filter(Boolean).join(' · ');
+    const seen = watched.find((w) => w.key === ep.key);
+    const pct = seen && seen.durationSec > 0 ? Math.min(99, Math.round((seen.positionSec / seen.durationSec) * 100)) : 0;
+    const meta = [
+      shortDate(ep.airDate),
+      formatDuration(ep.seconds),
+      formatSize(ep.size),
+      seen ? remainingLabel(seen) : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
     return (
       <Pressable
         onPress={() => playEpisode(ep)}
@@ -1055,6 +1213,12 @@ export default function VideosScreen() {
             <Text numberOfLines={2} style={{ color: vt.dim, fontSize: 13, marginTop: 4, lineHeight: 17 }}>
               {ep.overview}
             </Text>
+          )}
+          {/* Only when it has actually been started: an empty bar on every row would say nothing. */}
+          {pct > 0 && (
+            <View style={[styles.rowTrack, { backgroundColor: vt.surfaceAlt }]}>
+              <View style={[styles.rowFill, { width: pct + '%', backgroundColor: vt.accent }]} />
+            </View>
           )}
         </View>
         {downloadControl(ep)}
@@ -1338,6 +1502,11 @@ const styles = StyleSheet.create({
   // A deck tile: 2:3 poster, two columns, so a 20-item deck is one screen-and-a-half of scrolling.
   deckArt: { width: '100%', aspectRatio: 2 / 3, borderRadius: 16, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   railSkeleton: { aspectRatio: 2 / 3, borderRadius: 16 },
+  // Progress: on the artwork of a resume card, and under the text of a started episode row.
+  resumeTrack: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 3, backgroundColor: 'rgba(255,255,255,0.22)' },
+  resumeFill: { height: 3, backgroundColor: '#E8A33D' },
+  rowTrack: { height: 3, borderRadius: 2, marginTop: 7, overflow: 'hidden' },
+  rowFill: { height: 3, borderRadius: 2 },
   // The mode switch: big enough to hit, and labelled so it never reads as a refresh.
   modePill: { flexDirection: 'row', alignItems: 'center', paddingVertical: 7, paddingHorizontal: 12, borderRadius: 999, borderWidth: 1 },
   seeAll: { aspectRatio: 2 / 3, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },

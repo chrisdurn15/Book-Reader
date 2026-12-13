@@ -201,6 +201,78 @@ good for a session, never forever.
 link is inside its 2 h → "that party has ended", plus "start a new party from here" (same intent, same
 timestamp). The link is past `expiresAt` → the same, no exception.
 
+### 4.2 How do we know everyone is in sync, at any distance?
+
+We cannot promise frame-perfect playback, and nobody can over the open internet. What we *can* promise is an
+error that is **bounded and does not grow with distance**, and we can measure it. Three things do the work:
+
+**1. State carries a timestamp, never "now".** A message is
+`{position: 742.3, playing: true, at: <sender's clock>}` — not an instruction to act on arrival. So the time a
+message spends in flight does not shift *where* the playhead should be; it is added back:
+
+```
+target = position + (localNow − (at + offsetToSender))
+```
+
+**2. The offset is measured, per peer, not assumed.** Four timestamps through the relay, NTP-style:
+
+```
+A → B  ping   t0 (A clock)
+B      recv   t1 (B clock)
+B → A  pong   t2 (B clock)
+A      recv   t3 (A clock)
+
+offset = ((t1 − t0) + (t2 − t3)) / 2
+rtt    =  (t3 − t0) − (t2 − t1)          // the part that is network, not clock
+```
+
+The only irreducible error is **half the path asymmetry** plus jitter. Measured from this machine today, one
+relay round trip was **101–106 ms with 2–4 ms jitter** (`broker.emqx.io`, `broker.hivemq.com`); asymmetry on
+public internet paths is normally a small fraction of the RTT, so the offset lands inside a few tens of
+milliseconds. Re-estimated every 30 s, which also absorbs crystal drift.
+
+**3. Correction by amount, not by seeking.** After a seek the player lands on the nearest keyframe or HLS
+segment boundary — the real source of error, and it is **seconds**, not milliseconds. So the loop is
+`seek` only when the gap exceeds 1.5 s, `playbackRate 0.98/1.02` for a few seconds when it is 0.3–1.5 s, and
+nothing below 300 ms. The rate nudge removes the seek error without a second hitch, which is why the steady
+state converges instead of oscillating.
+
+**What distance actually costs.** Nothing in steady state — the offsets and the timestamp arithmetic are the
+same whether the two phones are in one room or on different continents. Distance shows up only as **reaction
+time**: how long after one person presses pause the other's picture stops.
+
+| Path | RTT through the relay | Pause reaches the other side | Where both stop |
+| --- | --- | --- | --- |
+| Same room / same city | 5–40 ms | ~immediately | same frame |
+| Same country | 20–80 ms | under a tenth of a second | within a keyframe |
+| Different continents | 150–350 ms | about a third of a second | within a keyframe |
+| Worst case, mobile + congestion | 500 ms+ | half a second | within a keyframe, then rate-corrected |
+
+The last column is the point: because the pause message carries the position **at the moment of the press**,
+the other player seeks *there* rather than pausing wherever it happens to be when the message lands. Network
+delay changes *when* it stops, not *where* — and the "where" is what people notice.
+
+**The honest limits.** A client that stalls (buffering) or drops frames will be behind until it catches up;
+the design pauses it locally, reports "catching up", and rate-corrects, but it cannot make a slow connection
+fast. And if the two people are on a speakerphone call, an offset above ~250 ms becomes an audible echo of
+the other person's audio — the reason the dead zone is 300 ms and the reason to recommend headphones.
+
+**How we would prove it before claiming it works** (all three are cheap, and none needs a second continent):
+
+1. **Offset spread** — three clients, ten ping/pong rounds each: median offset error under **50 ms**, spread
+   under **100 ms**.
+2. **Drift** — 30 minutes of playback, log `|follower − target|` every 5 s: **p95 under 300 ms**, worst case
+   under 800 ms and corrected within 10 s.
+3. **Event accuracy** — pause and seek on each device in turn, compare the playhead at rest on both:
+   **under 500 ms apart**.
+4. **Long-haul, synthetically** — clamp the transport to 300 ms RTT and 50 ms jitter (a proxy or a
+   `netem`-style shaper) and repeat (2) and (3). If the loop holds there, distance is not the variable any
+   more; the keyframe granularity is.
+
+And in the UI, do not assert sync — **show** it: a small indicator that reads *in sync*, *0.4 s behind*, or
+*catching up*, driven by the same numbers the loop uses. A party where the app admits it is 0.4 s behind is
+trustworthy; one that silently drifts is not.
+
 ---
 
 ## 5. The join flow, concretely

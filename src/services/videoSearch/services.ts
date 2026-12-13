@@ -8,7 +8,20 @@
 // The list is cached for a day: services appear and retire on a scale of months, and a request per launch to
 // learn what has not changed would be waste.
 
-import * as FileSystem from 'expo-file-system/legacy';
+// Loaded on demand: this module is also exercised under plain node, where React Native's file system does
+// not exist. Without it the list is simply not cached between launches.
+type FsModule = typeof import('expo-file-system/legacy');
+let fsModule: FsModule | null | undefined;
+
+async function fileSystem(): Promise<FsModule | null> {
+  if (fsModule !== undefined) return fsModule;
+  try {
+    fsModule = (await import('expo-file-system/legacy')) as FsModule;
+  } catch {
+    fsModule = null;
+  }
+  return fsModule;
+}
 
 export type WatchProvider = {
   id: number;
@@ -17,7 +30,7 @@ export type WatchProvider = {
   logo: string;
 };
 
-const cacheFile = (FileSystem.documentDirectory ?? '') + 'watch-providers.json';
+let cacheFile = 'watch-providers.json';
 const TTL_MS = 24 * 60 * 60 * 1000;
 const UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
@@ -30,17 +43,21 @@ let memory: Cache | null = null;
 export async function listWatchProviders(region = 'US'): Promise<WatchProvider[]> {
   if (memory && memory.region === region && Date.now() - memory.at < TTL_MS) return memory.providers;
 
-  try {
-    const info = await FileSystem.getInfoAsync(cacheFile);
-    if (info.exists) {
-      const cached = JSON.parse(await FileSystem.readAsStringAsync(cacheFile)) as Cache;
-      if (cached?.region === region && Date.now() - cached.at < TTL_MS && cached.providers?.length) {
-        memory = cached;
-        return cached.providers;
+  const fs = await fileSystem();
+  if (fs) {
+    cacheFile = (fs.documentDirectory ?? '') + 'watch-providers.json';
+    try {
+      const info = await fs.getInfoAsync(cacheFile);
+      if (info.exists) {
+        const cached = JSON.parse(await fs.readAsStringAsync(cacheFile)) as Cache;
+        if (cached?.region === region && Date.now() - cached.at < TTL_MS && cached.providers?.length) {
+          memory = cached;
+          return cached.providers;
+        }
       }
+    } catch {
+      // A missing cache is not an error.
     }
-  } catch {
-    // A missing cache is not an error.
   }
 
   const controller = new AbortController();
@@ -64,7 +81,7 @@ export async function listWatchProviders(region = 'US'): Promise<WatchProvider[]
     }
     if (providers.length > 0) {
       memory = { at: Date.now(), region, providers };
-      void FileSystem.writeAsStringAsync(cacheFile, JSON.stringify(memory)).catch(() => {});
+      if (fs) void fs.writeAsStringAsync(cacheFile, JSON.stringify(memory)).catch(() => {});
     }
     return providers;
   } catch {

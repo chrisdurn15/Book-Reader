@@ -135,9 +135,10 @@ npx expo lint                                    # one long-standing VideoPrefs 
 node --experimental-strip-types <scratch>.mjs    # resolvers/decks/policy are importable outside RN
 ```
 
-The pure modules (`resolvers.ts`, `decks.ts`, `sources-policy.ts`, `tmdb.ts`) import nothing from Expo, so
-they can be exercised with plain `node`. `sources.ts`, `playback.ts` and `archiveVideo.ts` use extensionless
-imports for Metro and cannot be loaded by node directly.
+The pure modules (`resolvers.ts`, `sources-policy.ts`, `tmdb.ts`) import nothing from Expo, so they can be
+exercised with plain `node`. `decks.ts` used to be among them; it now reaches the provider list through
+`videoSearch/services.ts`, so it needs the app — probe the same endpoints by hand instead. `sources.ts`,
+`playback.ts` and `archiveVideo.ts` use extensionless imports for Metro and cannot be loaded by node directly.
 
 ## Gaps worth knowing
 

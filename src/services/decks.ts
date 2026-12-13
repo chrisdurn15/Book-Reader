@@ -130,6 +130,7 @@ const SERVICE_DECKS: DeckDef[] = [
   { id: 'tmdb-on-prime', subject: 'on Prime Video', source: 'TMDB', kind: 'show', ttlMs: 30 * 60 * 1000, fetch: null as never },
   { id: 'tmdb-on-disney', subject: 'on Disney+', source: 'TMDB', kind: 'show', ttlMs: 30 * 60 * 1000, fetch: null as never },
   { id: 'tmdb-on-apple', subject: 'on Apple TV+', source: 'TMDB', kind: 'show', ttlMs: 30 * 60 * 1000, fetch: null as never },
+  { id: 'tmdb-on-peacock', subject: 'on Peacock', source: 'TMDB', kind: 'show', ttlMs: 30 * 60 * 1000, fetch: null as never },
 ];
 
 /**
@@ -137,34 +138,47 @@ const SERVICE_DECKS: DeckDef[] = [
  * not remember them — a tier rename or a retired provider is invisible otherwise. The fallback only covers the
  * lookup failing, and a retired id shows up as an empty shelf rather than a crash.
  */
-const SERVICE_NAMES: Record<string, { name: string; fallback: number }> = {
+const SERVICE_NAMES: Record<string, { name: string; fallback: number; network?: number }> = {
   'tmdb-on-netflix': { name: 'Netflix', fallback: 8 },
   'tmdb-on-prime': { name: 'Amazon Prime Video', fallback: 9 },
   'tmdb-on-disney': { name: 'Disney Plus', fallback: 337 },
   'tmdb-on-apple': { name: 'Apple TV', fallback: 350 },
+  // Peacock's own catalogue is on TMDB and is large (1,087 shows, 1,425 films measured). NBC is its parent
+  // network, kept as the fallback for a region that carries the network but not the subscription tier.
+  'tmdb-on-peacock': { name: 'Peacock Premium', fallback: 386, network: 6 },
 };
 
-// Resolved once per launch, from the cached provider list.
-let resolvedProviders: Record<string, number> | null = null;
+/**
+ * How to reach a service: by provider id when the region lists it, by parent network when it does not. The
+ * second is the "if it is not under the service, use the network" rule — Peacock's catalogue is on TMDB, and
+ * NBC is the fallback for a region where the subscription is absent but the network's shows are not.
+ */
+type ServiceAccess = { provider?: number; network?: number };
 
-async function serviceIds(): Promise<Record<string, number>> {
-  if (resolvedProviders) return resolvedProviders;
+let resolvedAccess: Record<string, ServiceAccess> | null = null;
+
+async function serviceAccess(): Promise<Record<string, ServiceAccess>> {
+  if (resolvedAccess) return resolvedAccess;
   const providers = await listWatchProviders(WATCH_REGION).catch(() => []);
-  const out: Record<string, number> = {};
+  const out: Record<string, ServiceAccess> = {};
   for (const [shelfId, spec] of Object.entries(SERVICE_NAMES)) {
     const found = providers.length ? providerIdFor(providers, spec.name) : null;
-    out[shelfId] = found ?? spec.fallback;
+    if (found != null) out[shelfId] = { provider: found };
+    else if (spec.network != null) out[shelfId] = { network: spec.network };
+    else out[shelfId] = { provider: spec.fallback };
   }
-  resolvedProviders = out;
+  resolvedAccess = out;
   return out;
 }
 
 for (const def of SERVICE_DECKS) {
   const shelfId = def.id;
   def.fetch = async (mode, page) => {
-    const provider = (await serviceIds())[shelfId];
-    const base =
-      'discover/' + (def.kind === 'show' ? 'tv' : 'movie') + '?with_watch_providers=' + provider + '&watch_region=' + WATCH_REGION;
+    const access = (await serviceAccess())[shelfId] ?? {};
+    const type = def.kind === 'show' ? 'tv' : 'movie';
+    const base = access.provider
+      ? 'discover/' + type + '?with_watch_providers=' + access.provider + '&watch_region=' + WATCH_REGION
+      : 'discover/' + type + '?with_networks=' + access.network;
     // No per-provider trending exists on TMDB, so "trending" here is popularity inside a recent window.
     const sort =
       mode === 'top'

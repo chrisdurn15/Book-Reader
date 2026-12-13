@@ -12,6 +12,8 @@ export type ResolvedMedia = {
   durationSeconds?: number;
   sizeBytes?: number;
   provider: string;
+  // The registry id behind the provider, so a refusal by the player can be recorded against it.
+  providerId?: string;
 };
 
 // The public token service: the token is NaCl secretbox over "<tmdbId>" with a key baked into vidlink's
@@ -151,19 +153,18 @@ export async function resolveVixSrc(
 }
 
 /**
- * The episode, from the providers that need no browser. VidLink first for shows (it reports a duration,
- * so a wrong answer is visibly wrong), VixSrc for anything VidLink cannot resolve — the measured split
- * is VidLink 8/13 and VixSrc 11/13 with a 13/13 union.
+ * The episode, from the providers that need no browser, in the order the registry's health chooses
+ * (`sources.ts`). VidLink first for shows — it reports a duration, so a wrong answer is visibly wrong —
+ * then VixSrc, whose catalogue is shared with the anime/series family. The measured split is VidLink
+ * 8/13 and VixSrc 11/13 with a 13/13 union.
  */
 export async function resolveByApi(
   tmdbId: string,
   season: number | null,
   episode: number | null,
+  avoid: Set<string> = new Set(),
 ): Promise<ResolvedMedia | null> {
-  const vidlink = await resolveVidLink(tmdbId, season, episode);
-  // An episode is minutes long; anything that reports seconds is an advert or a trailer.
-  if (vidlink && (!vidlink.durationSeconds || vidlink.durationSeconds > 300)) return vidlink;
-  const vixsrc = await resolveVixSrc(tmdbId, season, episode);
-  if (vixsrc) return vixsrc;
-  return vidlink ?? null;
+  // Imported lazily: sources.ts imports this module for the protocol functions.
+  const { resolveEpisode } = await import('./sources');
+  return resolveEpisode(tmdbId, season, episode, avoid);
 }

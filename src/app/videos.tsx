@@ -7,6 +7,7 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
 import { FmhyWebViewHost, avoidStreamHost, forgetFmhyStream, resolveFmhyStream, resolveFmhyStreamElsewhere } from '../services/videoSearch/fmhyWebView';
+import { noteProviderMessage } from '../services/videoSearch/sources';
 import { type VideoSource } from '../services/videoSearch/fmhy';
 import {
   cancelDownload,
@@ -174,8 +175,10 @@ export default function VideosScreen() {
   // Pages whose stream was refused once and re-read. These CDNs answer 429 to a burst (the hidden
   // browser has just fetched the same file), and a fresh capture comes back with a new signature.
   const reread = useRef(new Set<string>());
-  // The last stream handed to the player, so a refusal can name the host to avoid next time.
+  // The last stream handed to the player, so a refusal can name the host, and the provider behind it so
+  // the health layer learns which one refused.
   const lastStream = useRef('');
+  const lastProvider = useRef('');
 
   useEventListener(player, 'statusChange', ({ status, error }) => {
     if (status === 'error') {
@@ -193,9 +196,11 @@ export default function VideosScreen() {
       const uri = nowPlaying.uri;
       forgetFmhyStream(uri);
       // Name the host that refused us: re-reading the same CDN would only be throttled again, so the
-      // next capture should come from a different provider.
+      // next capture should come from a different provider. The provider itself is recorded as failing
+      // by message, which is what quarantines it for the next attempt.
       const badHost = hostOfUrl(lastStream.current);
       if (badHost) avoidStreamHost(badHost);
+      if (lastProvider.current) noteProviderMessage(lastProvider.current, String(error?.message ?? 'refused'));
       const tracks = playlist?.tracks;
       const index = playlist?.index ?? 0;
       if (tracks && !reread.current.has(uri)) {
@@ -548,6 +553,7 @@ export default function VideosScreen() {
         try {
           console.log('[fmhy] handing ' + stream.url + ' to the player');
           lastStream.current = stream.url;
+          lastProvider.current = stream.providerId || '';
           await player.replaceAsync({ uri: stream.url, headers: stream.headers });
           if (token !== playToken.current) return;
           player.play();
@@ -581,6 +587,7 @@ export default function VideosScreen() {
         if (alt.found) {
           console.log('[fmhy] playing it from ' + alt.found.site + ': ' + alt.found.stream.url);
           lastStream.current = alt.found.stream.url;
+          lastProvider.current = alt.found.stream.providerId || '';
           setWantPlay(true);
           try {
             await player.replaceAsync({ uri: alt.found.stream.url, headers: alt.found.stream.headers });

@@ -95,7 +95,12 @@ type WebViewHandle = { injectJavaScript: (script: string) => void };
 type MediaHit = { url: string; page: string; hls: boolean };
 
 // A stream the app can play with its own player, and the header the CDN insists on.
-export type ResolvedStream = { url: string; headers: Record<string, string> | undefined };
+export type ResolvedStream = {
+  url: string;
+  headers: Record<string, string> | undefined;
+  // The registry id behind the stream, so a refusal by the player can be recorded against it.
+  providerId?: string;
+};
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -1160,7 +1165,7 @@ export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream
     if (parts && tmdbId) {
       const api = await resolveByApi(tmdbId, parts.season, parts.episode).catch(() => null);
       if (api) {
-        const out: ResolvedStream = { url: api.url, headers: api.headers };
+        const out: ResolvedStream = { url: api.url, headers: api.headers, providerId: api.providerId };
         log(
           'resolved via ' +
             api.provider +
@@ -1198,7 +1203,7 @@ export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream
   if (id && (se.season != null || se.episode == null)) {
     const api = await resolveByApi(id, se.season, se.episode).catch(() => null);
     if (api) {
-      const out: ResolvedStream = { url: api.url, headers: api.headers };
+      const out: ResolvedStream = { url: api.url, headers: api.headers, providerId: api.providerId };
       log(
         'resolved without a browser via ' +
           api.provider +

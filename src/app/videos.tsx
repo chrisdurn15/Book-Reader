@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
-import { FmhyWebViewHost, forgetFmhyStream, resolveFmhyStream, resolveFmhyStreamElsewhere } from '../services/videoSearch/fmhyWebView';
+import { FmhyWebViewHost, avoidStreamHost, forgetFmhyStream, resolveFmhyStream, resolveFmhyStreamElsewhere } from '../services/videoSearch/fmhyWebView';
 import { type VideoSource } from '../services/videoSearch/fmhy';
 import {
   cancelDownload,
@@ -169,6 +169,8 @@ export default function VideosScreen() {
   // Pages whose stream was refused once and re-read. These CDNs answer 429 to a burst (the hidden
   // browser has just fetched the same file), and a fresh capture comes back with a new signature.
   const reread = useRef(new Set<string>());
+  // The last stream handed to the player, so a refusal can name the host to avoid next time.
+  const lastStream = useRef('');
 
   useEventListener(player, 'statusChange', ({ status, error }) => {
     if (status === 'error') {
@@ -185,14 +187,18 @@ export default function VideosScreen() {
     if (status === 'error' && nowPlaying?.needsStream && !webPage) {
       const uri = nowPlaying.uri;
       forgetFmhyStream(uri);
+      // Name the host that refused us: re-reading the same CDN would only be throttled again, so the
+      // next capture should come from a different provider.
+      const badHost = hostOfUrl(lastStream.current);
+      if (badHost) avoidStreamHost(badHost);
       const tracks = playlist?.tracks;
       const index = playlist?.index ?? 0;
       if (tracks && !reread.current.has(uri)) {
         reread.current.add(uri);
         console.log('[fmhy] stream refused; reading it again once ' + uri);
         setWantPlay(false);
-        setResolving('Retrying the source…');
-        // A rate limit is per second, so give it a moment before asking for a new signature.
+        setResolving('Trying another source…');
+        // A rate limit is per second, so give it a moment before asking for a different provider.
         const mine = playToken.current;
         setTimeout(() => {
           if (playToken.current === mine) void play(tracks, index);
@@ -537,6 +543,7 @@ export default function VideosScreen() {
         setWantPlay(true);
         try {
           console.log('[fmhy] handing ' + stream.url + ' to the player');
+          lastStream.current = stream.url;
           await player.replaceAsync({ uri: stream.url, headers: stream.headers });
           if (token !== playToken.current) return;
           player.play();
@@ -569,6 +576,7 @@ export default function VideosScreen() {
         setResolving('');
         if (alt.found) {
           console.log('[fmhy] playing it from ' + alt.found.site + ': ' + alt.found.stream.url);
+          lastStream.current = alt.found.stream.url;
           setWantPlay(true);
           try {
             await player.replaceAsync({ uri: alt.found.stream.url, headers: alt.found.stream.headers });

@@ -182,10 +182,12 @@ class FmhyBridge {
 
   /**
    * The best stream URL captured so far: a playlist if one was seen, otherwise a plain file. A
-   * trailer is never the stream: these pages autoplay one, and it is an ordinary media file.
+   * trailer is never the stream: these pages autoplay one, and it is an ordinary media file. Hosts in
+   * `avoidedStreamHosts` are skipped — a CDN that just answered 429 to the player will answer 429
+   * again, so the next attempt wants a different one.
    */
   bestMedia(): MediaHit | null {
-    const real = this.media.filter((m) => !isTrailerUrl(m.url));
+    const real = this.media.filter((m) => !isTrailerUrl(m.url) && !avoidedStreamHosts.has(hostOf(m.url)));
     return real.find((m) => m.hls) ?? real.find((m) => /\.mp4/i.test(m.url)) ?? real[0] ?? null;
   }
 
@@ -396,6 +398,20 @@ class FmhyBridge {
 }
 
 const bridge = new FmhyBridge();
+
+// Stream hosts the app's own player has been refused by. They are skipped when a stream is read again,
+// because a CDN that answered 429 (or 403) to one request answers the same to the next: the retry is
+// only worth anything if it lands on a different provider.
+const avoidedStreamHosts = new Set<string>();
+export function avoidStreamHost(host: string): void {
+  if (!host) return;
+  avoidedStreamHosts.add(host.toLowerCase());
+  if (avoidedStreamHosts.size > 8) {
+    const first = avoidedStreamHosts.values().next().value;
+    if (first) avoidedStreamHosts.delete(first);
+  }
+  log('not asking ' + host + ' again this session');
+}
 
 // Detail payloads keyed by the slug id the UI passes back to `loadFmhyItem`. The search already
 // opened the page, so remembering the URLs avoids a second round trip (and a second Cloudflare pass).

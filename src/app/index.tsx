@@ -1439,14 +1439,17 @@ type LibBook = { id: string; key: string; title: string; author: string; file: s
 
 const SOURCES: { key: SourceKey; label: string; on: boolean }[] = [
   { key: 'ia', label: 'Internet Archive', on: true },
-  { key: 'ol', label: 'Open Library', on: true },
-  { key: 'commons', label: 'Wikimedia Commons', on: true },
-  { key: 'oapen', label: 'OAPEN', on: true },
-  { key: 'gutenberg', label: 'Project Gutenberg (EPUB)', on: true },
-  { key: 'doab', label: 'DOAB', on: true },
-  { key: 'google', label: 'Google Books (free)', on: true },
-  { key: 'wikisource', label: 'Wikisource (EPUB)', on: true },
-  { key: 'libgen', label: 'LibGen', on: true },
+  // Everything else starts off. A search is one source unless someone deliberately widens it: eight
+  // sources at once was eight requests before the first result, and the first thing a person sees
+  // should be the fastest one that answers.
+  { key: 'ol', label: 'Open Library', on: false },
+  { key: 'commons', label: 'Wikimedia Commons', on: false },
+  { key: 'oapen', label: 'OAPEN', on: false },
+  { key: 'gutenberg', label: 'Project Gutenberg (EPUB)', on: false },
+  { key: 'doab', label: 'DOAB', on: false },
+  { key: 'google', label: 'Google Books (free)', on: false },
+  { key: 'wikisource', label: 'Wikisource (EPUB)', on: false },
+  { key: 'libgen', label: 'LibGen', on: false },
   { key: 'zlibrary', label: 'Z-Library', on: false },
   { key: 'arxiv', label: 'arXiv (papers)', on: false },
   { key: 's2', label: 'Semantic Scholar (papers)', on: false },
@@ -2493,9 +2496,12 @@ export default function ReaderScreen() {
   const [panel, setPanel] = useState<null | 'library' | 'search'>(null);
   const [library, setLibrary] = useState<LibBook[]>([]);
   const [query, setQuery] = useState('');
+  // One source by default: the Internet Archive. The rest are opt-in, so a search costs one request and
+  // the results arrive from the source most likely to have a readable copy.
   const [enabled, setEnabled] = useState<Record<SourceKey, boolean>>({
-    ia: true, ol: true, gutenberg: true, commons: true, oapen: true, doab: true, google: true, wikisource: true, s2: false,
-    libgen: true, zlibrary: false, arxiv: false, nasa: false,
+    ia: true,
+    ol: false, gutenberg: false, commons: false, oapen: false, doab: false, google: false,
+    wikisource: false, s2: false, libgen: false, zlibrary: false, arxiv: false, nasa: false,
   });
   
   const [zUserId, setZUserId] = useState('');

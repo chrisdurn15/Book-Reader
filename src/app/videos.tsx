@@ -14,6 +14,7 @@ import {
   continueWatching,
   flushProgress,
   noteProgress,
+  progressShare,
   remainingLabel,
   type WatchEntry,
 } from '../services/watchProgress';
@@ -316,20 +317,36 @@ export default function VideosScreen() {
     // Without an item there is nothing to reopen later, so a position recorded here could never be resumed.
     if (!track || currentTime < 5 || !item?.id) return;
     const seconds = track.duration ?? player.duration ?? 0;
-    noteProgress({
-      key: track.key,
-      itemId: item?.id ?? '',
-      title: track.show || item?.title || track.title,
-      subtitle:
-        track.season != null && track.episode != null
-          ? epLabel(track.season, track.episode) + (track.title ? ' · ' + track.title.split(' · ').pop() : '')
-          : 'Film',
-      poster: item?.thumb ?? '',
-      season: track.season ?? null,
-      episode: track.episode ?? null,
-      positionSec: Math.round(currentTime),
-      durationSec: Math.round(seconds),
-    });
+    noteProgress(
+      {
+        key: track.key,
+        itemId: item.id,
+        title: track.show || item.title || track.title,
+        subtitle:
+          track.season != null && track.episode != null
+            ? epLabel(track.season, track.episode) + (track.title ? ' · ' + track.title.split(' · ').pop() : '')
+            : 'Film',
+        poster: item.thumb ?? '',
+        season: track.season ?? null,
+        episode: track.episode ?? null,
+        positionSec: Math.round(currentTime),
+        durationSec: Math.round(seconds),
+      },
+      // What follows this episode, so finishing it can hand the card over instead of dropping it. The list is
+      // already in hand here; asking for it again later would mean a request just to fill a card.
+      (() => {
+        const at = item.episodes.findIndex((e) => e.key === track.key);
+        const after = at >= 0 ? item.episodes[at + 1] : undefined;
+        if (!after) return null;
+        return {
+          key: after.key,
+          subtitle: [epLabel(after.season, after.episode), after.title].filter(Boolean).join(' · '),
+          season: after.season,
+          episode: after.episode,
+          durationSec: after.seconds ?? 0,
+        };
+      })(),
+    );
   });
 
   useEventListener(player, 'playingChange', ({ isPlaying }) => {
@@ -970,7 +987,7 @@ export default function VideosScreen() {
           initialNumToRender={4}
           windowSize={4}
           renderItem={({ item: entry }) => {
-            const pct = entry.durationSec > 0 ? Math.min(99, Math.round((entry.positionSec / entry.durationSec) * 100)) : 0;
+            const pct = progressShare(entry);
             return (
               <Pressable
                 onPress={() => {
@@ -1002,10 +1019,18 @@ export default function VideosScreen() {
                       {entry.subtitle}
                     </Text>
                   </View>
-                  {/* How far in, said as a bar as well as in words. */}
-                  <View style={styles.resumeTrack}>
-                    <View style={[styles.resumeFill, { width: pct + '%' }]} />
-                  </View>
+                  {/* How far in, said as a bar as well as in words. An up-next card has not been started,
+                      so it gets no bar rather than an empty one. */}
+                  {pct > 0 && (
+                    <View style={styles.resumeTrack}>
+                      <View style={[styles.resumeFill, { width: pct + '%' }]} />
+                    </View>
+                  )}
+                  {entry.upNext && (
+                    <View style={[styles.deckBadge, { backgroundColor: vt.accent, left: 8, right: undefined }]}>
+                      <Text style={{ color: vt.accentInk, fontSize: 10, fontWeight: '800' }}>UP NEXT</Text>
+                    </View>
+                  )}
                 </View>
                 <Text numberOfLines={1} style={{ color: vt.muted, fontSize: 11, marginTop: 5 }}>
                   {remainingLabel(entry)}
@@ -1179,12 +1204,12 @@ export default function VideosScreen() {
     // never shows a grey hole.
     const still = ep.still || item?.thumb || '';
     const seen = watched.find((w) => w.key === ep.key);
-    const pct = seen && seen.durationSec > 0 ? Math.min(99, Math.round((seen.positionSec / seen.durationSec) * 100)) : 0;
+    const pct = seen ? progressShare(seen) : 0;
     const meta = [
       shortDate(ep.airDate),
       formatDuration(ep.seconds),
       formatSize(ep.size),
-      seen ? remainingLabel(seen) : '',
+      seen && !seen.upNext ? remainingLabel(seen) : '',
     ]
       .filter(Boolean)
       .join(' · ');

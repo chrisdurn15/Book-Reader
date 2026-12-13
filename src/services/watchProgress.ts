@@ -23,6 +23,20 @@ export type WatchEntry = {
   positionSec: number;
   durationSec: number;
   updatedAt: number;
+  /**
+   * True when this entry means "up next" rather than "part-way through": the episode is finished and the card
+   * points at the one after it. A film has nothing after it, so a finished film simply drops off.
+   */
+  upNext?: boolean;
+};
+
+/** The episode to offer once the current one is done. */
+export type UpNext = {
+  key: string;
+  subtitle: string;
+  season: number | null;
+  episode: number | null;
+  durationSec: number;
 };
 
 const file = (FileSystem.documentDirectory ?? '') + 'watch-progress.json';
@@ -35,6 +49,15 @@ const END_GRACE_SEC = 45;
 
 let memory: WatchEntry[] | null = null;
 let writeTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Debounced: playback reports every second, and a file write per second would buy nothing. */
+function scheduleWrite(): void {
+  if (writeTimer) return;
+  writeTimer = setTimeout(() => {
+    writeTimer = null;
+    void flush();
+  }, 4000);
+}
 
 function sortByRecent(entries: WatchEntry[]): WatchEntry[] {
   return entries.slice().sort((a, b) => b.updatedAt - a.updatedAt);
@@ -66,21 +89,39 @@ async function flush(): Promise<void> {
  * Records a position. The write is debounced: playback reports every second or so, and rewriting a JSON file
  * that often would be a disk write per second for no benefit.
  */
-export function noteProgress(entry: Omit<WatchEntry, 'updatedAt'>): void {
+export function noteProgress(entry: Omit<WatchEntry, 'updatedAt'>, next?: UpNext | null): void {
   const record: WatchEntry = { ...entry, updatedAt: Date.now() };
   const list = memory ?? [];
   const others = list.filter((e) => e.key !== record.key);
 
-  // A glance is not watching, and a finished thing is not "continue".
+  // A glance is not watching.
   const nearEnd = record.durationSec > 0 && record.positionSec > record.durationSec - END_GRACE_SEC;
-  const worthKeeping = record.positionSec >= MIN_SECONDS && !nearEnd;
 
+  if (nearEnd) {
+    // Finished. A show hands over to the episode after it; a film, or the last episode of a show, just ends.
+    if (next) {
+      const advance: WatchEntry = {
+        ...record,
+        key: next.key,
+        subtitle: next.subtitle,
+        season: next.season,
+        episode: next.episode,
+        positionSec: 0,
+        durationSec: next.durationSec || record.durationSec,
+        upNext: true,
+        updatedAt: Date.now(),
+      };
+      memory = sortByRecent([advance, ...others.filter((e) => e.key !== next.key)]).slice(0, MAX_ENTRIES);
+    } else {
+      memory = sortByRecent(others);
+    }
+    scheduleWrite();
+    return;
+  }
+
+  const worthKeeping = record.positionSec >= MIN_SECONDS;
   memory = worthKeeping ? sortByRecent([record, ...others]).slice(0, MAX_ENTRIES) : sortByRecent(others);
-  if (writeTimer) return;
-  writeTimer = setTimeout(() => {
-    writeTimer = null;
-    void flush();
-  }, 4000);
+  scheduleWrite();
 }
 
 /** Writes immediately, for when playback stops and there may be no later chance. */
@@ -95,7 +136,7 @@ export async function flushProgress(): Promise<void> {
 /** What is worth showing on the shelf: anything started and not finished, newest first. */
 export async function continueWatching(): Promise<WatchEntry[]> {
   const entries = await loadProgress();
-  return entries.filter((e) => e.positionSec >= MIN_SECONDS);
+  return entries.filter((e) => e.upNext || e.positionSec >= MIN_SECONDS);
 }
 
 export async function forgetProgress(key: string): Promise<void> {
@@ -106,7 +147,14 @@ export async function forgetProgress(key: string): Promise<void> {
 
 /** "8 min left" — the only number a continue card needs. */
 export function remainingLabel(entry: WatchEntry): string {
+  if (entry.upNext) return 'Up next';
   if (!entry.durationSec) return '';
   const left = Math.max(0, Math.round((entry.durationSec - entry.positionSec) / 60));
   return left <= 1 ? 'Less than a minute left' : left + ' min left';
+}
+
+/** The bar's share, and nothing at all for an "up next" card, which has not been started. */
+export function progressShare(entry: WatchEntry): number {
+  if (entry.upNext || entry.durationSec <= 0) return 0;
+  return Math.min(99, Math.round((entry.positionSec / entry.durationSec) * 100));
 }

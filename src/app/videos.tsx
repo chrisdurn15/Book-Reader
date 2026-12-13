@@ -49,27 +49,11 @@ type Track = {
   episode?: number | null;
 };
 // One list, both kinds: films and shows are searched together and each row says which it is.
-const TABS: { key: Tab; label: string }[] = [
-  { key: 'search', label: 'Search' },
-  { key: 'saved', label: 'Saved' },
-];
-// What to look for. A source that only has films cannot answer a search for a show, so this decides
-// which sources count as an answer as well as which rows are shown.
-const WANTS: { key: Want; label: string }[] = [
-  { key: 'any', label: 'Anything' },
-  { key: 'show', label: 'Shows' },
-  { key: 'movie', label: 'Films' },
-];
-const SOURCES: { key: VideoSource; label: string }[] = [
-  // TMDB through a keyless mirror: every hit carries a poster, a description and the id the resolvers
-  // take, so no site is searched and no browser is involved.
-  { key: 'moviebox', label: 'TMDB' },
-  // Live channels from iptv-org: browsed rather than searched, and played straight from their HLS master.
-  { key: 'live', label: 'Live TV' },
-  { key: 'fmhy', label: 'Frontsideo' },
-  { key: 'archive', label: 'Internet Archive' },
-  { key: 'commons', label: 'Commons' },
-];
+//
+// The screen is one search bar over TMDB. The other directories are still in the app and still work, but
+// they answer slowly and worse, so they are not offered as choices on the way to a film: Frontsideo is
+// reached by picking a result that came from it, and the Archive/Commons code stays for anything that
+// still asks for it.
 type Row = { type: 'season'; season: number | null; eps: Episode[] } | { type: 'ep'; ep: Episode };
 // Search results, grouped by the site that listed them.
 type ResultRow = { type: 'site'; name: string; count: number } | { type: 'result'; r: VideoResult };
@@ -142,8 +126,9 @@ export default function VideosScreen() {
   // The catalogue is the default because it answers with no browser and no key: cards with pictures and
   // the whole season list. Frontsideo stays for the cases it cannot cover.
   const [source, setSource] = useState<VideoSource>('moviebox');
-  // Shows, films, or whatever the sources have.
-  const [want, setWant] = useState<Want>('any');
+  // Both kinds are searched together and no filter is offered: a TMDB search returns films and shows, and
+  // each row already says which it is.
+  const want: Want = 'any';
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   // The home deck: the screen opens onto content rather than onto a menu (VIDEOS-HOME-SPEC.md).
@@ -1088,68 +1073,35 @@ export default function VideosScreen() {
       ) : (
         <>
           <View style={{ paddingHorizontal: 18 }}>
-            <View style={styles.chips}>
-              {TABS.map((t) => {
-                const active = tab === t.key;
-                return (
-                  <Pressable
-                    key={t.key}
-                    onPress={() => selectTab(t.key)}
-                    style={[styles.chip, { backgroundColor: active ? theme.text : theme.bar, borderColor: active ? theme.text : theme.muted + '55' }]}
-                  >
-                    <Text style={{ color: active ? theme.bg : theme.text, fontWeight: '700', fontSize: 14 }}>
-                      {t.label + (t.key === 'saved' && activeDownloads ? ' (' + activeDownloads + '↓)' : '')}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            <View style={styles.chips}>
-              {SOURCES.map((s) => {
-                const active = source === s.key;
-                return (
-                  <Pressable
-                    key={s.key}
-                    onPress={() => selectSource(s.key)}
-                    style={[styles.chip, { backgroundColor: active ? theme.text : theme.bar, borderColor: active ? theme.text : theme.muted + '55' }]}
-                  >
-                    <Text style={{ color: active ? theme.bg : theme.text, fontWeight: '700', fontSize: 13 }}>{s.label}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            {/* Shows, films, or anything: a source with only films should not answer a search for a show. */}
-            <View style={styles.chips}>
-              {WANTS.map((w) => {
-                const active = want === w.key;
-                return (
-                  <Pressable
-                    key={w.key}
-                    onPress={() => {
-                      setWant(w.key);
-                      if (query.trim()) void runSearch(query, 1, source, w.key);
-                    }}
-                    style={[styles.chip, { backgroundColor: active ? theme.text : theme.bar, borderColor: active ? theme.text : theme.muted + '55' }]}
-                  >
-                    <Text style={{ color: active ? theme.bg : theme.text, fontWeight: '700', fontSize: 13 }}>{w.label}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-            {tab !== 'saved' && (
+            {tab !== 'saved' ? (
               <TextInput
                 value={query}
                 onChangeText={setQuery}
                 onSubmitEditing={() => void runSearch(query)}
-                placeholder="Search movies & shows"
+                placeholder={source === 'live' ? 'Filter channels' : 'Search movies & shows'}
                 placeholderTextColor={theme.muted}
                 returnKeyType="search"
                 autoCorrect={false}
                 style={[styles.input, { color: theme.text, backgroundColor: theme.bar, borderColor: theme.muted + '55' }]}
               />
-            )}
+            ) : null}
+            {/* Two quiet links, not a row of chips: the channel list, and the downloads. */}
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 10 }}>
+              {tab !== 'saved' ? (
+                <Pressable onPress={() => selectSource(source === 'live' ? 'moviebox' : 'live')} hitSlop={8}>
+                  <Text style={{ color: theme.muted, fontSize: 13 }}>
+                    {source === 'live' ? '‹ Movies & shows' : 'Live channels'}
+                  </Text>
+                </Pressable>
+              ) : (
+                <View />
+              )}
+              <Pressable onPress={() => selectTab(tab === 'saved' ? 'search' : 'saved')} hitSlop={8}>
+                <Text style={{ color: theme.muted, fontSize: 13 }}>
+                  {tab === 'saved' ? '‹ Back to search' : 'Downloads' + (saved.length ? ' (' + saved.length + ')' : '')}
+                </Text>
+              </Pressable>
+            </View>
           </View>
 
           {tab === 'saved' ? (

@@ -17,7 +17,7 @@ import {
   Platform,
 } from 'react-native';
 import { getRandomUserAgent } from '../constants/network';
-import { Stack, router, useLocalSearchParams } from 'expo-router';
+import { Stack, router } from 'expo-router';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -26,7 +26,7 @@ import { ZLIBRARY_MIRRORS } from '../constants/mirrors';
 import { libgenMirrorList, resolveLibgenFile, searchLibgenRows, type LibgenRow } from '../services/libgen';
 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AppTabBar, TAB_BAR_HEIGHT } from '../components/AppTabBar';
+import { HomeButton } from '../components/HomeButton';
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
@@ -2389,13 +2389,6 @@ export default function ReaderScreen() {
   const [listSize, setListSize] = useState({ w: 0, h: 0 });
   const [menuMounted, setMenuMounted] = useState(false);
   const [panel, setPanel] = useState<null | 'library' | 'search'>(null);
-  // The tab bar's "Find" item is the same screen with its search panel open, so the bar can reach it
-  // without a route of its own.
-  const routeParams = useLocalSearchParams<{ panel?: string }>();
-  useEffect(() => {
-    if (routeParams.panel === 'search') setPanel('search');
-    else if (routeParams.panel === 'library') setPanel('library');
-  }, [routeParams.panel]);
   const [library, setLibrary] = useState<LibBook[]>([]);
   const [query, setQuery] = useState('');
   const [enabled, setEnabled] = useState<Record<SourceKey, boolean>>({
@@ -3397,9 +3390,7 @@ export default function ReaderScreen() {
       {panel === 'library' && (
         <View style={[styles.panel, { backgroundColor: theme.bg, paddingTop: insets.top, justifyContent: 'flex-start' }]}>
           <View style={styles.panelHeader}>
-            <Pressable onPress={() => setPanel(null)} hitSlop={10}>
-              <Text style={[styles.panelBack, { color: theme.text }]}>‹ Back</Text>
-            </Pressable>
+            <HomeButton color={theme.text} onPress={() => setPanel(null)} />
             <Text style={[styles.panelTitle, { color: theme.text }]}>Library</Text>
             <Pressable onPress={() => setPanel('search')} hitSlop={10}>
               <Text style={[styles.panelBack, { color: theme.text }]}>Find books</Text>
@@ -3439,9 +3430,7 @@ export default function ReaderScreen() {
       {panel === 'search' && (
         <View style={[styles.panel, { backgroundColor: theme.bg, paddingTop: insets.top, flexDirection: 'column' }]}>
           <View style={styles.panelHeader}>
-            <Pressable onPress={() => setPanel(null)} hitSlop={10}>
-              <Text style={[styles.panelBack, { color: theme.text }]}>‹ Back</Text>
-            </Pressable>
+            <HomeButton color={theme.text} onPress={() => setPanel(null)} />
             <Text style={[styles.panelTitle, { color: theme.text }]}>Find books</Text>
             <Pressable onPress={() => setPanel('library')} hitSlop={10}>
               <Text style={[styles.panelBack, { color: theme.text }]}>Library</Text>
@@ -3665,13 +3654,6 @@ export default function ReaderScreen() {
         </View>
       )}
 
-      {/* The app shell: three places, one bar. Hidden while a book is open so reading stays immersive. */}
-      {!book && (
-        <AppTabBar
-          active={panel === 'search' ? 'find' : 'books'}
-          palette={{ bg: theme.bg, text: theme.text, muted: theme.muted, accent: theme.text, hairline: theme.muted + '44' }}
-        />
-      )}
     </View>
   );
 }

@@ -1,5 +1,14 @@
 # What would actually stop this app passing App Store review
 
+> **Not applicable — decided 2026-12-13: this app is not being submitted to the App Store.**
+>
+> Kept because the analysis is still true, and because the list is what would have to change if that
+> decision is ever revisited: LibGen, Z-Library and the video resolvers are the four rows that would block
+> a submission, and the reader plus the eight legitimate sources are the part that would pass on its own.
+> Everything the app does stays; nothing in `src/` needs to change because of this decision.
+>
+> What replaces review is **distribution** — see §6.
+
 The watch party is not the risk — it is the one feature in the app that is entirely innocent. This is the
 audit of the rest, in the order Apple is likely to care.
 
@@ -102,3 +111,28 @@ flag was worth mentioning as a way to keep an *innocent* feature out of sight, a
    exposure at all.
 4. Keep the full build alive as path B's internal distribution if the shadow libraries are the point —
    just do not put that binary in front of a reviewer and expect a different result.
+
+---
+
+## 6. Not submitting: what replaces review
+
+Without a store there is no reviewer, but there is still a question — **how does the app reach the person
+you want to test it with?** It is the only gatekeeping left, and it differs by platform.
+
+| Route | Who it works for | Caveats |
+| --- | --- | --- |
+| **Android APK** (`eas build -p android --profile preview`, internal distribution) | anyone with the file | none worth caring about; the simplest route by far |
+| **iOS, registered device (ad hoc)** | up to 100 devices a year, added by UDID to the provisioning profile | needs a **paid** Apple Developer account; the profile must be rebuilt when a device is added |
+| **iOS, TestFlight — internal testers** | up to 100 people you add to the App Store Connect team | no App Review, but they each need an Apple account on your App Store Connect |
+| **iOS, TestFlight — external testers** | up to 10,000 via a public link | the first build goes through **beta App Review** — lighter than submission, but still a review pass |
+| **iOS, sideloaded by the friend** (AltStore/SideStore) | anyone willing to install a helper app | re-signs every 7 days on a free Apple ID, yearly on a paid one |
+| **Expo dev client** (`eas build --profile development`) | you, on your own devices | this is what the app already uses; it is not for handing to other people |
+
+Two practical consequences of the decision:
+
+- **The `development` and `preview` profiles in `eas.json` are all that is needed.** `preview` is already
+  `distribution: "internal"`, so it is the profile for "give it to someone else" — Android now, iOS via ad
+  hoc once their device is registered.
+- **The party's `PARTY_ENABLED` flag stops being about review** and becomes ordinary build hygiene: a
+  half-finished feature should not be visible just because the build is, but there is no reviewer to
+  surprise, so turning it on is a decision about when it works, not about who is watching.

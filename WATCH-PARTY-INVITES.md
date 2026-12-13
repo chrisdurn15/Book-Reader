@@ -181,19 +181,25 @@ publishes and subscribes.
   room lands paused. The countdown exists because a film silently jumping twelve minutes in is worse than a
   pause.
 
-### 4.1 Room lifetime: the creator ends it, or it decays — never indefinite
+### 4.1 Room lifetime: nobody owns it, the last one out closes it, and 2 h caps it
 
-The link is reusable while the room exists, and the room exists on two conditions:
+There is **no creator role**. The room is a secret and a shared state; whoever is in it is equal. That removes
+three rules and leaves three:
 
 | | Rule |
 | --- | --- |
-| **Hard close** | Only the creator can publish `close`. Everyone sees "The host ended the party", playback continues locally, and every old link now answers "that party has ended". |
-| **Natural death** | No server means nothing to keep alive: when the last participant stops sending heartbeats (18 s), the room is gone. A link opened afterwards gets the same "ended" answer, plus a button to **start a fresh party from the same intent**. |
-| **Bounded validity** | The room also carries `expiresAt` from creation (12 h). After it, joins are refused even if someone is still connected — the creator cannot leave a link valid forever by accident. |
-| **Creator leaves without closing** | The room keeps going for everyone else (control is shared, nobody needs the creator), but it stops accepting **new** joins 10 minutes after the creator was last seen. That is the honest middle: the people already watching are not thrown out, and the link does not outlive its owner's attention. |
+| **No owner, no close button** | Anyone can join with the link, anyone can leave, and no single person can end it for the others. Control being shared (§4) and ownership not existing are the same decision, seen from two sides. |
+| **Last person out closes it** | Leaving publishes `bye`; the roster is what was heard in the last 18 s. When the last participant stops publishing, the room **is** closed — there is no server to hold it open. A link opened after that answers "that party has ended" and offers to start a fresh one from the same intent (new secret, same title and timestamp). |
+| **Hard cap of 2 hours from creation** | `expiresAt = createdAt + 2h`, carried on every state. The cap is what stops a room that one person left paused from sitting joinable all evening: if some people leave and one stays behind, the link dies at the two-hour mark regardless. It is also the only kill switch — since nobody can close a room someone else is in, expiry is what guarantees an invite is not permanent. |
 
-So an invite is a **session**, not a permanent resource: reusable by the same group for its whole life,
-invalidated at once by closing, by emptiness, by expiry, or by the creator walking away.
+**On the 2-hour cap and long films.** A three-hour film would outlive its room, so the app warns at T-5 min
+("this party ends in 5 minutes") and any participant can **extend it once for another 2 h** with one tap
+(published in `state`). Extension is deliberate and visible, so the cap still means what it says: a link is
+good for a session, never forever.
+
+**What a guest sees, in order:** the room is live → auto-play after the countdown. The room is silent but the
+link is inside its 2 h → "that party has ended", plus "start a new party from here" (same intent, same
+timestamp). The link is past `expiresAt` → the same, no exception.
 
 ---
 
@@ -227,7 +233,7 @@ that is the single most important behaviour, because on different networks it wi
 | `roster` | `ids[]` | anyone, every 6 s (derived, never edited) |
 | `bye` | `id` | leaver |
 | `intent` | `intent`, `position: 0` | whoever advances the episode |
-| `close` | `id`, `seq` | **creator only** — ends the room for everyone |
+| `extend` | `expiresAt`, `seq` | any participant, once, at T-5 min |
 
 `seq` is monotonic per sender: a state is applied only if its `seq` is newer (ties broken by sender id), which
 is what makes "B paused, so A pauses" work without either side being authoritative, and keeps a public
@@ -246,9 +252,9 @@ guest can refuse a join before resolving anything.
    dependency, and the algorithm is already in the repo.
 3. **Nothing sensitive on the wire** either way: no titles, no URLs, no file sizes — an `intent` (an id and
    two numbers), a position, a boolean.
-4. **Room lifetime** is bounded on purpose (§4.1): `close` from the creator, emptiness, a 12 h
-   `expiresAt`, or the creator being gone for 10 minutes all end it. A guest who arrives to silence gets
-   *"that party has ended"* plus a fresh party from the same intent — the link never becomes permanent.
+4. **Room lifetime** is bounded by emptiness and by a 2 h `expiresAt` from creation (§4.1); there is no
+   owner who could end it earlier. A guest who arrives to silence gets *"that party has ended"* plus a
+   fresh party from the same intent — the link never becomes permanent.
 5. **Broker list with health**, not a constant: `ntfy.sh`'s certificate was expired when measured
    (`WATCH-PARTY.md` §3), so the transport reads a list and demotes what fails — the same rule
    `sources-policy.ts` already implements for providers.
@@ -277,12 +283,12 @@ guest can refuse a join before resolving anything.
 | --- | --- | --- |
 | **P0** | "Watch together" deep link: A presses play, shares a link, B lands at the same timestamp with a 3 s countdown | nothing — no network, no broker |
 | **P1** | The room: code/passphrase, roster, **shared** play/pause/seek with drift correction, "my side couldn't reach it" | the public broker |
-| **P2** | Creator `close` and the lifetime rules (§4.1), sealed payloads, wait-for-me, 3+ people polish | the crypto port |
+| **P2** | The 2 h cap and its extend prompt, sealed payloads, wait-for-me, 3+ people polish | the crypto port |
 | **P3** | Optional durability (Firebase/Supabase behind the same interface) if rooms must survive a bad relay | a project + keys |
 
-`close` and `expiresAt` are Phase 2 only because a room with no `close` is still a room; without them, though,
-a link stays usable for as long as anyone is in the topic — so they should not be deferred past the first
-release that leaves two devices running for an evening.
+`expiresAt` is Phase 2 only because a room without it still works; it should not be deferred past the first
+release where two devices run for an evening, because until it ships a link is joinable for as long as
+anyone happens to be in the topic.
 
 SharePlay is not on this list. If it is ever wanted it becomes a *fourth* entry point into the same room
 model, not a foundation.
@@ -292,14 +298,15 @@ model, not a foundation.
 1. Two devices, **different networks**, join a room in under 10 s.
 2. After 5 minutes of playback, drift is **under 0.5 s** without a visible seek.
 3. B pauses → A pauses within **300 ms**, and A is told who paused. Same for play and seek, in both
-   directions: control is shared, not the creator's.
+   directions: control is shared, and the room has no owner to defer to.
 4. A guest joining a playing room auto-plays after the countdown; joining a paused room stays paused.
 5. One side's resolver failing **does not** pause or desync the other.
 6. A third person joining 10 minutes late lands in sync within one second of resolving.
 7. Killing the last actor's app hands control to another participant within 30 s; the room keeps playing.
-8. The creator's `close` ends it for everyone, and the old link then answers "that party has ended".
-9. A room with nobody publishing heartbeats for 18 s is gone; a room older than `expiresAt` refuses joins;
-   a room whose creator has been away 10 minutes refuses **new** joins but keeps the current ones.
+8. With one person left behind, the room still closes itself: 18 s of silence ends it, and a link opened
+   after that answers "that party has ended" with the start-a-new-party offer.
+9. A room created at T refuses every join at T+2 h, whether or not someone is still connected, unless a
+   participant extended it once from the T-5 min prompt.
 10. Closing the app leaves the room cleanly (`bye`), and the other side's roster updates within 18 s.
 11. No title, URL or account leaves the device unsealed.
 

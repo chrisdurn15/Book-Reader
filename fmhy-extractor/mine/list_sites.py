@@ -30,20 +30,29 @@ def main():
         page = browser.new_context(user_agent=UA).new_page()
         page.goto("https://fmhy.net/video", wait_until="domcontentloaded", timeout=90000)
         page.wait_for_timeout(6000)
-        data = page.evaluate("""() => {
+        data = page.evaluate("""(sections) => {
           const out = [];
           for (const h of document.querySelectorAll('h2[id], h3[id]')) {
+            if (!sections.includes(h.id)) continue;
             const links = [];
             for (let el = h.nextElementSibling; el && !/^H[23]$/.test(el.tagName); el = el.nextElementSibling) {
-              for (const s of el.querySelectorAll('strong')) {
-                const a = s.querySelector('a[href^="http"]');
-                if (a) links.push({ href: a.href, text: (s.textContent || '').trim().slice(0, 80) });
+              for (const li of el.querySelectorAll('li')) {
+                const anchors = li.querySelectorAll('a[href^="http"]');
+                const a = anchors[0];
+                if (!a) continue;
+                // The first link of an entry is the site; the rest are its mirrors.
+                links.push({
+                  href: a.href,
+                  text: (a.textContent || '').trim().slice(0, 80),
+                  mirrors: anchors.length - 1,
+                  first_in_item: true,
+                });
               }
             }
             if (links.length) out.push({ id: h.id, title: (h.textContent || '').trim(), links });
           }
           return out;
-        }""")
+        }""", wanted)
         browser.close()
 
     path = os.path.join(HERE, "fmhy_sites.json")
@@ -53,11 +62,15 @@ def main():
     for sec in data:
         if sec["id"] not in wanted:
             continue
+        # The first link of each list item is the site; the ones after it are its mirrors.
         for link in sec["links"]:
             host = re.sub(r"^https?://([^/]+).*", r"\1", link["href"]).lower().replace("www.", "")
+            if host in hosts:
+                continue
             if any(host == b or host.endswith("." + b) for b in BLOCKED):
                 continue
-            hosts.append(host)
+            if link.get("first_in_item", True):
+                hosts.append(host)
     hosts = sorted(set(hosts))
     # Plain newline-separated text: mine_sites.py --from-fmhy reads it back as words.
     with open(os.path.join(HERE, "fmhy_hosts.txt"), "w", encoding="utf-8") as f:

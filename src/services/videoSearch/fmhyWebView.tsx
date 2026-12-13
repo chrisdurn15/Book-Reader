@@ -39,7 +39,7 @@ import {
   type FrontsideDetail,
   type FrontsideEpisode,
 } from './fmhyScrapeScripts';
-import { getFrontsides, getSiteKnowledge, noteSiteOutcome } from './fmhySources';
+import { getFrontsides, getSiteKnowledge, noteSiteOutcome, orderForRetry } from './fmhySources';
 
 // How many frontsides to try on the device. Each one costs a page load plus render wait, so this is
 // deliberately short: the remote extractor (when configured) walks the whole list instead.
@@ -836,7 +836,12 @@ export async function resolveFmhyStreamElsewhere(
   const frontsides = await getFrontsides();
   const knowledge = await getSiteKnowledge();
   const here = hostOf(failedPageUrl);
-  const candidates = frontsides.filter((fs) => !sameSiteHost(fs.domain, here)).slice(0, ALTERNATIVE_SITES);
+  // Search keeps its own order (how well a site's results render); a retry wants the sites that have
+  // actually played before.
+  const candidates = orderForRetry(frontsides.filter((fs) => !sameSiteHost(fs.domain, here)), knowledge).slice(
+    0,
+    ALTERNATIVE_SITES,
+  );
   if (candidates.length === 0) return give_up('no other site to try');
   const season = want.season;
   const episode = want.episode;

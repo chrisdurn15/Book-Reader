@@ -8,10 +8,12 @@ export type Frontside = { name: string; domain: string; searchPath: string };
 // Bundled fallback list. The app normally refreshes this from fmhy.net at search time
 // (see fmhySources.ts); this copy is used when fmhy cannot be reached.
 export const FRONTSIDES: Frontside[] = [
-  // Kept as a seed because it was measured playing an episode the busier sites cannot (Red Dwarf
-  // S1E6, a 29 minute mp4 from macdn.hakunaymatata.com with no Referer needed). Sites that are
-  // learned to work are ranked above it anyway; this one is here for a cold start.
+  // Kept as seeds because they were measured playing an episode the busier sites cannot: Red Dwarf
+  // S1E6, a 29 minute video with no Referer needed. Sites learned to work are ranked above these; they
+  // are here for a cold start (see FRONTSIDE-MINING.md).
   { name: 'ghostflix', domain: 'ghostflix.st', searchPath: '/search?q=' },
+  { name: 'cinemaos', domain: 'cinemaos.in', searchPath: '/search?q=' },
+  { name: 'movienerds', domain: 'movienerds.site', searchPath: '/search?q=' },
   { name: '7movies', domain: '7movies.mn', searchPath: '/search/?q=' },
   { name: 'arrowtv', domain: 'arrowtv.net', searchPath: '/search/?q=' },
   { name: 'toflix', domain: 'toflix.co', searchPath: '/search/?q=' },
@@ -77,6 +79,71 @@ export function playerUrls(urls: unknown): string[] {
 }
 
 // Mirrors of the two regexes in engine.py, used to label how a URL should be played.
+// ---- Reading fmhy's own list of sites ------------------------------------------------------------
+// fmhy.net/video is a server-rendered VitePress page. Both the bold entries (the curated pick) and
+// the plain links beside them (mirrors, clones, the rest of the section) are frontsides worth trying:
+// in the streaming sections that is ~200 links over 145+ hosts, and the sites that played an episode
+// the curated picks could not were not the bold ones. Mirrors are kept too, because they are not
+// interchangeable: cinemaos.live/.tech/.me answered with a Cloudflare check while cinemaos.in played.
+// Entries are ordered so each list item's own link comes before its mirrors.
+
+export const SOURCE_SECTIONS = ['stream-aggregators', 'p-stream-forks', 'dedicated-server', 'multi-server'];
+
+// Hosts that are directories, social links or DRM services rather than scrapeable frontends.
+const BLOCKED_HOSTS = [
+  'youtube.com', 'youtu.be', 'twitch.tv', 'reddit.com', 'github.com', 'githubusercontent.com',
+  'discord.gg', 'discord.com', 't.me', 'telegram.me', 'linktr.ee', 'google.com', 'justwatch.com',
+  'tubitv.com', 'plex.tv', 'pluto.tv', 'amazon.com', 'roku.com', 'sling.com', 'cocytube',
+  'kosmi.io', 'vaughn.live', 'rentry.co', 'fmhy.net', 'fmhy-grading.pages.dev', 'wikipedia.org',
+  'imdb.com', 'tmdb.org', 'trakt.tv', 'letterboxd.com', 'reelgood.com', 'apple.com', 'netflix.com',
+];
+
+function hostOfUrl(url: string): string {
+  const m = String(url ?? '').match(/^https?:\/\/([^/?#]+)/i);
+  return m ? m[1].toLowerCase().replace(/^www\./, '') : '';
+}
+
+export function isBlockedHost(host: string): boolean {
+  return BLOCKED_HOSTS.some((b) => host === b || host.endsWith('.' + b));
+}
+
+// The slice of the page between this heading and the next h2/h3.
+export function sectionSlice(html: string, id: string): string {
+  const open = new RegExp(`<h[23][^>]*id="${id}"[^>]*>`, 'i').exec(html);
+  if (!open) return '';
+  const from = open.index + open[0].length;
+  const rest = html.slice(from);
+  const next = rest.search(/<h[23][^>]*id="/i);
+  return next >= 0 ? rest.slice(0, next) : rest;
+}
+
+// The anchors of each list item, the item's own link first and its mirrors after it.
+function listEntries(html: string): { href: string; text: string }[] {
+  const out: { href: string; text: string }[] = [];
+  for (const item of html.split(/<li[\s>]/i).slice(1)) {
+    const anchors = [...item.matchAll(/<a[^>]+href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)];
+    for (const a of anchors) {
+      const text = a[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      out.push({ href: a[1], text });
+    }
+  }
+  return out;
+}
+
+export function parseFmhySources(html: string): Frontside[] {
+  const found: Frontside[] = [];
+  const seenHost = new Set<string>();
+  for (const id of SOURCE_SECTIONS) {
+    for (const { href, text } of listEntries(sectionSlice(html, id))) {
+      const host = hostOfUrl(href);
+      if (!host || seenHost.has(host) || isBlockedHost(host)) continue;
+      seenHost.add(host);
+      found.push({ name: text || host, domain: host, searchPath: '/search/?q=' });
+    }
+  }
+  return found;
+}
+
 // A show's page renders only the season it is showing, and its "Series I/II/…" dropdown swaps that
 // list in place. The lists themselves come from JSON on the site's own origin, so the show id is all
 // that is needed to get every episode — the dropdown never has to be driven.

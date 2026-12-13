@@ -1,29 +1,31 @@
 // Keeps the list of frontsides in sync with fmhy.net instead of a hard-coded list that goes stale.
-//
-// fmhy.net/video is a server-rendered VitePress page. Inside the "Streaming Sites" headings, the
-// **bold** entries are the curated picks (the plain links next to them are mirrors and clones), so
-// only those are collected. Each candidate is then probed once and the result is cached for a day.
-// If fmhy is unreachable, the bundled list in fmhyScrapeScripts.ts is used unchanged.
+// The page is parsed in fmhyScrapeScripts.ts (pure string work, testable without React); this module
+// owns the fetch, the liveness probe, the ranking and the day-long cache.
 
 import * as FileSystem from 'expo-file-system/legacy';
 
-import { FRONTSIDES, type Frontside } from './fmhyScrapeScripts';
+import { FRONTSIDES, parseFmhySources, type Frontside } from './fmhyScrapeScripts';
 
 const SOURCES_URL = 'https://fmhy.net/video';
-// Sections whose bold entries are normal streaming frontends we can drive with ?q=.
-const SECTIONS = ['stream-aggregators', 'p-stream-forks', 'dedicated-server', 'multi-server'];
 // A day: sites migrate, but not by the hour.
 const TTL_MS = 24 * 60 * 60 * 1000;
-// Probing is parallel, but keep the search snappy. The list is ~40 curated sites; taking only the
-// first few of them is what hid ghostflix.st, which plays what the busiest sites cannot.
-const MAX_DISCOVERED = 40;
-const PROBE_TIMEOUT_MS = 6000;
+// The four streaming sections hold ~145 sites once mirrors are collapsed. Probing is cheap and
+// batched, so this cap only exists to stop a runaway page costing forever.
+const MAX_DISCOVERED = 200;
+const PROBE_BATCH = 10;
+const PROBE_TIMEOUT_MS = 4000;
+// Discovering must not become the slowest part of a search on a phone: past this, a site is kept
+// unprobed rather than dropped.
+const PROBE_BUDGET_MS = 12000;
 
 // A route that has been seen to play, learned from the page that played and shaped like
-// "https://ghostflix.st/play?id={id}&type=tv&season={s}&episode={e}". Seeded entries are best guesses
-// that the first success replaces; nothing else here is hand-maintained.
+// "https://ghostflix.st/play?id={id}&type=tv&season={s}&episode={e}". These three were measured
+// playing Red Dwarf S1E6 (see FRONTSIDE-MINING.md); a learned record replaces a seed as soon as the
+// site shows its own shape. Nothing else here is hand-maintained.
 export const SEED_TEMPLATES: Record<string, string> = {
   'ghostflix.st': 'https://ghostflix.st/play?id={id}&type=tv&season={s}&episode={e}',
+  'cinemaos.in': 'https://cinemaos.in/watch/tv/{id}?season={s}&episode={e}',
+  'movienerds.site': 'https://movienerds.site/watch/tv/{id}?season={s}&episode={e}',
 };
 
 export type SiteRecord = {
@@ -35,21 +37,12 @@ export type SiteRecord = {
 };
 export type SiteKnowledge = { templates: Record<string, string>; stats: Record<string, SiteRecord> };
 
-// Hosts that are directories, social links or DRM services rather than scrapeable frontends.
-const BLOCKED = [
-  'youtube.com', 'youtu.be', 'twitch.tv', 'reddit.com', 'github.com', 'githubusercontent.com',
-  'discord.gg', 'discord.com', 't.me', 'telegram.me', 'linktr.ee', 'google.com', 'justwatch.com',
-  'tubitv.com', 'plex.tv', 'pluto.tv', 'amazon.com', 'roku.com', 'sling.com', 'cocytube',
-  'kosmi.io', 'vaughn.live', 'rentry.co', 'fmhy.net', 'wikipedia.org', 'imdb.com', 'tmdb.org',
-  'trakt.tv', 'letterboxd.com', 'reelgood.com', 'apple.com', 'netflix.com',
-];
-
 const cacheFile = (FileSystem.documentDirectory ?? '') + 'fmhy-sources.json';
 // What past plays taught us lives in its own file: it must survive the source list being rebuilt.
 const recordsFile = (FileSystem.documentDirectory ?? '') + 'fmhy-site-records.json';
 
 // Bump when the ordering logic changes so an old cache cannot keep a stale order alive.
-const CACHE_VERSION = 4;
+const CACHE_VERSION = 5;
 type Cache = { v?: number; at: number; sites: Frontside[] };
 
 let memory: Cache | null = null;
@@ -120,51 +113,6 @@ export function orderForRetry(sites: Frontside[], knowledge: SiteKnowledge): Fro
     .map((x) => x.site);
 }
 
-function hostOf(url: string): string {
-  const m = url.match(/^https?:\/\/([^/?#]+)/i);
-  return m ? m[1].toLowerCase().replace(/^www\./, '') : '';
-}
-
-function isBlocked(host: string): boolean {
-  return BLOCKED.some((b) => host === b || host.endsWith('.' + b));
-}
-
-// The slice of the page between this heading and the next h2/h3.
-function sectionSlice(html: string, id: string): string {
-  const open = new RegExp(`<h[23][^>]*id="${id}"[^>]*>`, 'i').exec(html);
-  if (!open) return '';
-  const from = open.index + open[0].length;
-  const rest = html.slice(from);
-  const next = rest.search(/<h[23][^>]*id="/i);
-  return next >= 0 ? rest.slice(0, next) : rest;
-}
-
-// Only anchors wrapped in <strong>: those are the curated entries, not mirrors.
-function strongLinks(html: string): string[] {
-  const out: string[] = [];
-  const re = /<strong[^>]*>([\s\S]*?)<\/strong>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html)) !== null) {
-    const href = /<a[^>]+href="(https?:\/\/[^"]+)"/i.exec(m[1]);
-    if (href) out.push(href[1]);
-  }
-  return out;
-}
-
-export function parseFmhySources(html: string): Frontside[] {
-  const found: Frontside[] = [];
-  const seen = new Set<string>();
-  for (const id of SECTIONS) {
-    for (const url of strongLinks(sectionSlice(html, id))) {
-      const host = hostOf(url);
-      if (!host || seen.has(host) || isBlocked(host)) continue;
-      seen.add(host);
-      found.push({ name: host, domain: host, searchPath: '/search/?q=' });
-    }
-  }
-  return found;
-}
-
 async function fetchText(url: string, timeoutMs = 12000): Promise<string | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -199,8 +147,22 @@ async function discover(): Promise<Frontside[]> {
   if (!html) return [];
   const parsed = parseFmhySources(html);
   if (parsed.length === 0) return [];
-  const probes = await Promise.all(parsed.slice(0, MAX_DISCOVERED).map(probe));
-  return probes.filter((s): s is Frontside => !!s);
+  // Probed in small batches, and only for a bounded time: an unreachable site is dropped, but a site
+  // that is merely slow is kept rather than lost, because it may still play in the WebView. Cloudflare
+  // answers 403 to a plain fetch and still works there, so only a transport failure counts as dead.
+  const live: Frontside[] = [];
+  const candidates = parsed.slice(0, MAX_DISCOVERED);
+  const until = Date.now() + PROBE_BUDGET_MS;
+  for (let i = 0; i < candidates.length; i += PROBE_BATCH) {
+    if (Date.now() > until) {
+      live.push(...candidates.slice(i));
+      break;
+    }
+    const batch = candidates.slice(i, i + PROBE_BATCH);
+    const probed = await Promise.all(batch.map(probe));
+    probed.forEach((site, j) => live.push(site ?? batch[j]));
+  }
+  return live;
 }
 
 async function readCache(): Promise<Cache | null> {
@@ -233,7 +195,9 @@ async function writeCache(cache: Cache): Promise<void> {
 // much of it renders without JavaScript. A site that returns its result grid in plain HTML is
 // searched instantly and cannot be broken by SPA changes; a shell, challenge page or 4xx ranks low.
 const PROBE_QUERY = 'matrix';
-const PROBE_LIMIT = 12;
+// Enough of the list to give the ordering something to work with, without scoring 145 sites on a
+// phone. Sites past this keep fmhy's own order until something measured says otherwise.
+const PROBE_LIMIT = 24;
 const SCORE_TIMEOUT_MS = 7000;
 const DETAIL_LINK_RE = /href="[^"]*\/(movie|watch|tv|series|media)\//gi;
 
@@ -300,16 +264,13 @@ function merge(discovered: Frontside[], bundled: Frontside[]): Frontside[] {
  * Never throws: a failed lookup just means the bundled list is used.
  */
 export async function getFrontsides(): Promise<Frontside[]> {
-  const knowledge = await getSiteKnowledge();
   const cached = await readCache();
-  // A site that has played before is worth trying before one that has never worked, whatever its
-  // markup looks like: that ordering is measured, not hand-maintained.
-  if (cached) return orderForRetry(cached.sites, knowledge);
+  if (cached) return cached.sites;
   const discovered = await discover();
   const sites = await rank(merge(discovered, FRONTSIDES));
   console.log('[fmhy] sources: ' + (discovered.length ? discovered.map((s) => s.domain).join(', ') : 'bundled only'));
   await writeCache({ v: CACHE_VERSION, at: Date.now(), sites });
-  return orderForRetry(sites, knowledge);
+  return sites;
 }
 
 /** Drops the cache so the next search re-checks fmhy. */

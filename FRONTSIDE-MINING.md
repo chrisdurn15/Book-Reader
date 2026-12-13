@@ -1,121 +1,132 @@
 # Mining the frontsides for one episode (Red Dwarf S1E6, TMDB show 326)
 
-Written after asking every curated fmhy frontside for the same episode — the one the app could not
-play — to find out (a) whether any site has it and (b) what generalizes, so the app can find it
-itself next time instead of relying on a hand-kept list.
+Every streaming site fmhy.net lists was asked for the same episode — the one the app could not play —
+to find out (a) which sites actually serve it and (b) what generalises, so the app can find them itself
+instead of relying on a hand-kept list.
 
-Re-run with the scripts in `fmhy-extractor/mine/` (see the bottom of this file).
+Re-run with the scripts in `fmhy-extractor/mine/` (recipe at the bottom).
+
+## Scope: all of them, not the curated ones
+
+fmhy marks only its curated picks in **bold**. The bold-only reading of the four streaming sections is
+28 hosts; the sections themselves hold 246:
+
+| Section | Entries | Links | Distinct hosts |
+| --- | --- | --- | --- |
+| `stream-aggregators` | 61 | 178 | 132 |
+| `p-stream-forks` | 5 | 19 | 14 |
+| `dedicated-server` | 29 | 60 | 58 |
+| `multi-server` | 36 | 66 | 55 |
+
+Mirrors are kept as separate candidates, because they are **not** interchangeable: `cinemaos.live`,
+`cinemaos.tech` and `cinemaos.me` answered with a Cloudflare check while **`cinemaos.in` played the
+episode**. Grouping an entry's mirrors together as "the same site" would have thrown that away.
 
 ## Answer
 
-**One site plays it: `ghostflix.st`** — and it needed no search at all:
+**Three sites serve S1E6**, and all three are episode-length, per-episode files:
 
-```
-https://ghostflix.st/play?id=326&type=tv&season=1&episode=6
-  -> https://macdn.hakunaymatata.com/resource/761a1de7….mp4   (251,878,356 bytes, 29.5 min)
-```
+| Site | Route | Stream | Evidence |
+| --- | --- | --- | --- |
+| `ghostflix.st` | `/play?id=326&type=tv&season=1&episode=6` | `macdn.hakunaymatata.com/resource/761a1de7….mp4` | 251,878,356 bytes, **29.5 min**, no Referer needed |
+| `cinemaos.in` | `/watch/tv/326?season=1&episode=6` | `bcdnt.hakunaymatata.com/resource/761a1de7….mp4` | same 29.5 min file via another CDN host |
+| `movienerds.site` | `/watch/tv/326?season=1&episode=6` | `api.movienerds.online/api/stream/proxy.m3u8?b64=…` | HLS, 222 segments, **29.5 min** (E1: 226 segs, 30.1 min) |
 
-Verified as the real episode rather than a trailer by reading the mp4's own duration, and by checking
-that each of E2–E6 is a *different* file of the same length class (28.6–29.9 min):
+`ghostflix` and `cinemaos` return the same media file from the same CDN family, so they are one source
+in two places. `movienerds` is independent (a third-party proxy to `planetaryodyssey.xyz`).
 
-```
-E2 261127077 bytes 28.9 min    E3 272122108 bytes 29.9 min    E4 257032211 bytes 28.6 min
-E5 238233690 bytes 29.7 min    E6 251878356 bytes 29.5 min
-```
+Everything else — 243 of 246 hosts — does not serve this episode.
 
-The file needs **no Referer** (HTTP 200 with and without `Referer: https://ghostflix.st/`), which is
-unlike the cinezo/punkflix CDN the app already handles.
+## How each site was tested
 
-## What the 43 curated sites did
+1. **By TMDB id** (all 244 hosts, 7 URL shapes each, no search): `/tv/{id}`, `/play?id={id}&type=tv&…`,
+   `/watch/tv/{id}?season={s}&episode={e}`, `/series/{id}`, `/show/{id}`, `/title/tv/{id}`,
+   `/tv/{id}?play=1&season={s}&episode={e}`. If the page listed episodes, the site's own E6 link was used.
+2. **By title search** (the 147 hosts that do not use TMDB ids — lookmovie, primewire, yesmovies,
+   watchseries and friends): type "red dwarf" into the site's own search box, else its URL patterns,
+   open the card, then the episode.
 
-`PLAYED` here only means *a stream appeared*; see "False wins" below for what survived checking.
+Both passes then followed the player (page → embed as top document → click → retry) and recorded any
+media request.
 
-| Site | Mine result | Note |
-| --- | --- | --- |
-| ghostflix.st | PLAYED in page | **confirmed S1E6** — macdn mp4, 29.5 min |
-| arrowtv.net | PLAYED after click | false win: the same punkflix hash as S1E1 |
-| atlantic.bz | PLAYED after click | same file for E1 and E6; E6 page yields nothing |
-| cno.to | PLAYED in page | then Cloudflare ("Just a moment…") on every later load |
-| pressplayz.top | PLAYED in embed | played **Futurama** S1E1, not Red Dwarf |
-| anicine.live, arc018.stream, bikiniflix.xyz, chillflix.lol, cinejoy.pk, flystream.net, lemovie.site, meowtv.ru, primeshows.org, sleepy.lat | silent | page reached, no stream ever requested |
-| bingebang.sx, catflix.mov | detail is not the show | search result opened an unrelated page |
-| dulo.mov, zetmoon.live, fireflix4.pages.dev, rivestream.app | dead | browser error, `/dead`, or DNS failure |
-| ee3.me | login wall | `/login?redirectTo=` |
-| noxx.gg | verification page | `/verify` |
-| popcornmovies.st, spacedom.live | Cloudflare | "Performing security verification" |
-| vumeto.live | dead | "Product activation error" |
-| 7movies.mn, sweetfox.st, flixer.gd, shuttletv.pk, moanatv.lfmx.app, movy.sx, basement.rest, cinelite.st, aether.st, bstsrs.in, nepu.io, primewire.mov, way2movies.vip, vivarium.st | no search results | see "Search is the blind spot" |
-| nexa.mov, reelix.ac | timeout | over 75s to reach anything |
+## False positives, and how to spot them
+
+A stream appearing is not the episode. These are the traps that were actually hit:
+
+- **Ad clips shared by many sites.** `subduepaler.cyou/lp/…mp4` (171–282 KB, 0.0–0.2 min) turned up for
+  aether.st, catflix.mov, meowly, moviepire and others; `macdn.aoneroom.com/…-sd.mp4` (4 MB, 1.57 min)
+  appeared identically on four unrelated sites. **A stream URL that repeats across different sites is an
+  ad, not content.**
+- **The same file for every episode.** Comparing E1 with E6 exposes sites that ignore the episode:
+  `media.punkflix.net/s/d9d6b703…` on arrowtv.net, arrowtv.st and cinezo.st; `macdn…/618995a4….mp4` on
+  atlantic.bz and cine-nest; `nebula.bright67.online/hls/baf8874c…` on shuttletv.pk.
+- **`?play=1` routes that play episode 1 regardless.** arrowtv's `/tv/326?play=1&season=1&episode=6`
+  streams E1, and the page's own text says *"Playing - Episode 1 - The End"*.
+- **Comparing raw signed URLs is not enough.** Signatures and CDN hosts rotate, so two loads of the same
+  episode differ. Compare the file's resource id, or the HLS segment list, or the duration.
+
+Only the mp4 duration (`mvhd` box) or the summed HLS `EXTINF` settles it: an episode is ~29 minutes, an
+ad is under two.
 
 ## The patterns worth automating
 
-1. **The same show has the same TMDB id on every site.** All of these were reached with `326`:
-   `ghostflix.st/play?id=326`, `cinezo.st/tv/326`, `flystream.net/tv/326`, `7movies.mn/tv/326`,
-   `atlantic.bz/title/tv/326`. So a retry never has to search: the id is in the URL that failed.
-   This is what `showIdFromUrl()` / `showUrlsForId()` already exploit.
-
-2. **Each site states the episode in its own route, and the route is stable.** Observed shapes:
-   | Site | Episode route |
+1. **The same show has the same TMDB id everywhere.** `ghostflix.st/play?id=326`, `cinemaos.in/tv/326`,
+   `movienerds.site/tv/326`, `cinezo.st/tv/326`, `flystream.net/tv/326`, `7movies.mn/tv/326`,
+   `atlantic.bz/title/tv/326`. The id is already in the URL that failed, so a retry never has to search.
+2. **Each site states the episode in its own route**, and that route is stable:
+   | Shape | Sites |
    | --- | --- |
-   | ghostflix.st | `/play?id={id}&type=tv&season={s}&episode={e}` |
-   | arrowtv.net, cinezo.st | `/watch/tv/{id}?season={s}&episode={e}` |
-   | flystream.net | `/tv/{id}?play=1&season={s}&episode={e}` |
-   | cno.to | `/watch/show/{id}-<slug>/{s}/{e}` |
-   | cinelite.st / catflix-style clones | `/media/tmdb-tv-{id}-<slug>` |
-   Once a site has played, its page URL can be turned into a template (`episodeTemplate()`), and every
-   later episode or show needs one page load — no search, no detail page, no episode list. This is
-   now learned automatically and stored per site.
-
-3. **The same player shows up behind unrelated sites.** `macdn.hakunaymatata.com` served both
-   `ghostflix.st` and `atlantic.bz`; `player.cinezo.live` serves `arrowtv.net` and `cinezo.st`; and
-   when it is broken, both are broken at once. A site sharing the failed site's player is therefore
-   not worth opening (`triedPlayers` does exactly this).
-
-4. **Search is the blind spot, not playback.** `flixer.gd` said *"Search Results for: "red dwarf",
-   28 results found"* and `shuttletv.pk` *"15 results, Red Dwarf 1988"* — but neither has a single
-   `<a href>` containing "red"/"dwarf": the cards are `<div>`s with image `alt` text and click
-   handlers. `READ_CARDS_JS` only reads anchors, so the app sees nothing. Any site like this can
-   still be reached *by id* on a retry, which is another reason to prefer the template route.
-
-5. **Cloudflare is common but passable** (popcornmovies, spacedom, cno.to, noxx.gg) — the app's
-   human-check panel is the mechanism; a site that answers 403 to a plain fetch may still play.
-
-6. **A "win" can be the wrong episode.** Three of the five streams found were not E6: arrowtv's click
-   replayed E1, atlantic ignored the episode params, and pressplayz served another show entirely. Any
-   claim that a site works for a *specific* episode has to compare that episode's stream with a
-   neighbouring one.
+   | `/play?id={id}&type=tv&season={s}&episode={e}` | ghostflix.st |
+   | `/watch/tv/{id}?season={s}&episode={e}` | arrowtv.net, cinemaos.in, movienerds.site, wolftv.st |
+   | `/tv/{id}?play=1&season={s}&episode={e}` | flystream.net, cineruv.website |
+   | `/watch/play/tv/{id}?season={s}&episode={e}` | wolftv.st |
+   | `/watch/show/{id}-<slug>/{s}/{e}` | cno.to |
+   A page that played is therefore a template (`episodeTemplate()`), and the next episode or show is
+   one page load with no search, no detail page and no episode list.
+3. **Shared players mean shared failure.** `macdn.hakunaymatata.com` serves ghostflix, cinemaos and
+   atlantic; `player.cinezo.live` serves arrowtv and cinezo.st; `subduepaler.cyou` is the ad network
+   used across a dozen ad-wrapper sites. Skipping a site whose player just failed avoids repeating it.
+4. **Search is the blind spot, not playback.** `flixer.gd` reported *"28 results found"* and
+   `shuttletv.pk` *"15 results"* for "red dwarf", but neither has a single `<a href>` containing it —
+   the cards are `<div>`s with `img alt` and click handlers, so `READ_CARDS_JS` sees nothing. Those
+   sites are still reachable *by id* on a retry, which is another reason to prefer the id route.
+5. **Cloudflare is common and passable** (popcornmovies, spacedom, cinemaos.live/.tech/.me, nepu.*,
+   supernova, riddomovie, hollymoviehd, flixvo.pro, tvids.me) — the app's human-check panel handles it,
+   so a site that 403s a plain fetch may still play.
 
 ## What changed in the app because of this
 
-- `MAX_DISCOVERED` raised 8 → 40. The old cap took the first 8 of the ~40 curated sites, which is
-  exactly why `ghostflix.st` was never seen: it sits ~12th in fmhy's own order.
-- New `fmhy-site-records.json` knowledge file: a template per site that has played, plus ok/bad
-  counters. Written by `noteSiteOutcome()`, read by `getSiteKnowledge()`.
-- `resolveFmhyStream()` learns the template of any page that plays; the retry's **first pass** tries
-  those templates directly, one page load each.
-- `orderForRetry()` puts sites that have played first, never-tried next, and sites that just failed
-  last — so a failure elsewhere does not make the app repeat itself.
-- `ghostflix.st` is seeded (bundled list + `SEED_TEMPLATES`) as a cold start, because it is the one
-  measured to play this episode. The learned record replaces the seed as soon as it differs.
-- `isTrailerUrl()` now also catches frontside-hosted trailers (`/api/imdb-trailer-media/x.mp4`,
-  `imdb-video.media-imdb.com`), which are ordinary media files and were otherwise indistinguishable
-  from the episode.
+- **Discovery reads every link in the streaming sections, mirrors included** (`parseFmhySources`), not
+  just the bold ones: 28 hosts → ~246. Mirrors are kept because a mirror can be the one that works.
+- `MAX_DISCOVERED` 8 → 200, `PROBE_LIMIT` 12 → 24, liveness probing batched (10 at a time) with a 12s
+  budget. The old cap of 8 is what hid `ghostflix.st`, which sits about twelfth in fmhy's own order.
+- `fmhy-site-records.json` remembers, per site, the route that played (a template) and ok/bad counts.
+  `resolveFmhyStream()` learns the template of any page that plays; the retry's first pass tries learned
+  templates directly (one page load), and `orderForRetry()` puts sites that have played first and ones
+  that just failed last.
+- `ghostflix.st`, `cinemaos.in` and `movienerds.site` are seeded both as bundled sites and as templates
+  (`SEED_TEMPLATES`), so a cold start has a route that measurably works. A learned record replaces a
+  seed as soon as the site shows its own shape.
+- `isTrailerUrl()` also catches frontside-hosted trailers (`/api/imdb-trailer-media/x.mp4`,
+  `imdb-video.media-imdb.com`), which are ordinary media files and were otherwise indistinguishable.
 
 ## Re-running the mining
 
 ```powershell
 # 1) the app's real page scripts
 node --experimental-strip-types fmhy-extractor/mine/dump_scripts.mjs
-# 2) the site list (also writes fmhy_hosts.txt)
+# 2) every link in the streaming sections (writes fmhy_sites.json + fmhy_hosts.txt)
 python fmhy-extractor/mine/list_sites.py
-# 3) ask them all for one episode; append-only results.jsonl
+# 3a) by TMDB id, no search — the pass that found the working sites
 cd fmhy-extractor/mine
+python scan_by_id.py --show-id 326 --season 1 --episode 6 --from-fmhy
+# 3b) by title search, for the sites that use slugs instead of TMDB ids
 python mine_sites.py --from-fmhy --query "red dwarf" --show-id 326 --season 1 --episode 6
 ```
 
-`--sites a.example b.example` checks a shortlist instead. Playwright + Chromium are needed, and run it
-from a directory that is **not** `%TEMP%` (an `inspect.py` there breaks Playwright).
+`--sites a.example b.example` checks a shortlist. Extend `SHAPES` in `scan_by_id.py` when a site's
+URL vocabulary changes; that list is the whole of the id-based method.
 
-When a site plays, confirm it is the right episode before believing it: fetch the stream's URL for
-E1 and for the episode in question and compare, and for an mp4 read the duration out of the `mvhd` box
-— an episode is ~29 minutes, a trailer is 1–3.
+When a site plays, confirm the episode before believing it: fetch its stream for E1 and for the episode
+in question and compare resource ids or segment lists, and read the duration out of the mp4's `mvhd` box
+(or sum the HLS `EXTINF`s). Episodes are ~29 minutes; ads are seconds.

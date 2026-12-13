@@ -62,6 +62,7 @@ import {
   preferredSiteFor,
   profileFor,
 } from './fmhySources';
+import { resolveByApi } from './resolvers';
 
 // How many frontsides to try on the device. Each one costs a page load plus render wait, so this is
 // deliberately short: the remote extractor (when configured) walks the whole list instead.
@@ -1146,6 +1147,25 @@ export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream
   if (cached) {
     log('reusing captured stream ' + cached.url);
     return cached;
+  }
+  // The providers that speak the catalogue itself need only the id and the episode: two plain requests,
+  // no browser, and — the part that matters on the phone — no second fetch of the media. The CDN counts
+  // requests, so a capture followed by the player's own fetch is what earns the 429.
+  const id = showIdFor(pageUrl);
+  const se = seasonEpisode(pageUrl);
+  if (id && (se.season != null || se.episode == null)) {
+    const api = await resolveByApi(id, se.season, se.episode).catch(() => null);
+    if (api) {
+      const out: ResolvedStream = { url: api.url, headers: api.headers };
+      log(
+        'resolved without a browser via ' +
+          api.provider +
+          (api.durationSeconds ? ' (it reports ' + Math.round(api.durationSeconds / 60) + ' min)' : ''),
+      );
+      resolvedStreams.set(pageUrl, out);
+      return out;
+    }
+    log('no provider answered for id ' + id + '; falling back to the site');
   }
   if (!bridge.isMounted()) {
     log('no hidden browser mounted');

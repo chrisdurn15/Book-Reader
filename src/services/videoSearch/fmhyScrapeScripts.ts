@@ -3,7 +3,54 @@
 // run inside Playwright on a server and inside the hidden React Native WebView on the device, so the
 // on-device and remote paths cannot drift apart.
 
-export type Frontside = { name: string; domain: string; searchPath: string; sources?: number };
+export type Frontside = { name: string; domain: string; searchPath: string; sources?: number; primary?: boolean };
+
+// The list fmhy publishes lives in Markdown in its GitHub repo, and that is a far better thing to read
+// than the rendered site: a fifth of the bytes, no VitePress chunk hashes to survive, and the "N Sources"
+// count sits in the same line as the link.
+export const SOURCES_MARKDOWN_URL = 'https://raw.githubusercontent.com/fmhy/edit/main/docs/video.md';
+
+// The slice of Markdown between this "## Heading" and the next one.
+function markdownSection(md: string, heading: string): string {
+  const re = new RegExp('^##\\s+' + heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$', 'im');
+  const m = re.exec(md);
+  if (!m) return '';
+  const from = m.index + m[0].length;
+  const rest = md.slice(from);
+  const next = rest.search(/^##\s+/m);
+  return next >= 0 ? rest.slice(0, next) : rest;
+}
+
+// Each bullet is one entry: "**⭐ [Name](url)**, [Mirror](url) - 13 Sources / notes". The first link is
+// the site, the rest are its mirrors, and the count belongs to all of them.
+export function parseFmhyMarkdown(md: string, headings: string[] = ['Multi-Server']): Frontside[] {
+  const found: Frontside[] = [];
+  const seenHost = new Set<string>();
+  for (const heading of headings) {
+    for (const line of markdownSection(md, heading).split(/\r?\n/)) {
+      if (!/^\s*[*-]\s+/.test(line)) continue;
+      const links = [...line.matchAll(/\[([^\]]{1,60})\]\((https?:\/\/[^)\s]+)\)/g)];
+      if (links.length === 0) continue;
+      const counted = /(\d{1,3})\s*sources?\b/i.exec(line);
+      const sources = counted ? Number(counted[1]) : 0;
+      links.forEach((link, index) => {
+        const host = hostOfUrl(link[2]);
+        if (!host || seenHost.has(host) || isBlockedHost(host)) return;
+        seenHost.add(host);
+        found.push({
+          name: link[1].replace(/\*+/g, '').trim() || host,
+          domain: host,
+          searchPath: '/search/?q=',
+          sources,
+          primary: index === 0,
+        });
+      });
+    }
+  }
+  return found;
+}
+
+// The anchors of each list item, the item's own link first and its mirrors after it.
 
 // Bundled fallback list: used when fmhy cannot be reached, and merged in on every search. Kept to the
 // sites measured playing episodes (FRONTSIDE-MINING.md). Aggregators are deliberately absent — one that

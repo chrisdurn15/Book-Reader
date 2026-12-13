@@ -4,7 +4,14 @@
 
 import * as FileSystem from 'expo-file-system/legacy';
 
-import { FRONTSIDES, SOURCE_SECTIONS, parseFmhySources, type Frontside } from './fmhyScrapeScripts';
+import {
+  FRONTSIDES,
+  SOURCE_SECTIONS,
+  SOURCES_MARKDOWN_URL,
+  parseFmhyMarkdown,
+  parseFmhySources,
+  type Frontside,
+} from './fmhyScrapeScripts';
 
 const SOURCES_URL = 'https://fmhy.net/video';
 // A day: sites migrate, but not by the hour.
@@ -273,13 +280,27 @@ async function probe(site: Frontside): Promise<Frontside | null> {
 }
 
 async function discover(): Promise<Frontside[]> {
+  // The Markdown in fmhy's repo is the list itself, so it is read first and the rendered page is only a
+  // fallback: 118 KB instead of 311, no VitePress markup to survive, and the source counts are verbatim.
+  const markdown = await fetchText(SOURCES_MARKDOWN_URL);
+  if (markdown) {
+    const fromMarkdown = parseFmhyMarkdown(markdown);
+    if (fromMarkdown.length > 0) {
+      log('read ' + fromMarkdown.length + ' sites from fmhy\'s Markdown');
+      return probeLive(fromMarkdown);
+    }
+  }
   const html = await fetchText(SOURCES_URL);
   if (!html) return [];
   const parsed = parseFmhySources(html);
   if (parsed.length === 0) return [];
-  // Probed in small batches, and only for a bounded time: an unreachable site is dropped, but a site
-  // that is merely slow is kept rather than lost, because it may still play in the WebView. Cloudflare
-  // answers 403 to a plain fetch and still works there, so only a transport failure counts as dead.
+  return probeLive(parsed);
+}
+
+// Probed in small batches, and only for a bounded time: an unreachable site is dropped, but a site that is
+// merely slow is kept rather than lost, because it may still play in the WebView. Cloudflare answers 403 to
+// a plain fetch and still works there, so only a transport failure counts as dead.
+async function probeLive(parsed: Frontside[]): Promise<Frontside[]> {
   const live: Frontside[] = [];
   const candidates = parsed.slice(0, MAX_DISCOVERED);
   const until = Date.now() + PROBE_BUDGET_MS;
@@ -293,6 +314,10 @@ async function discover(): Promise<Frontside[]> {
     probed.forEach((site, j) => live.push(site ?? batch[j]));
   }
   return live;
+}
+
+function log(message: string): void {
+  console.log('[fmhy] ' + message);
 }
 
 async function readCache(): Promise<Cache | null> {

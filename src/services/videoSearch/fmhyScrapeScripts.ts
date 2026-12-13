@@ -10,6 +10,9 @@ export type Frontside = { name: string; domain: string; searchPath: string };
 // shows six episodes of a seventy-three-episode show is incomplete, and an incomplete source costs more
 // than it gives: a search spends its budget on it and a season it cannot list is simply missing.
 export const FRONTSIDES: Frontside[] = [
+  // The only one measured with both complete seasons and playback: every episode of Red Dwarf is a real
+  // link (`/watch5445/red-dwarf/season-01-episode-06-me2`), and server 1 of fourteen played when asked.
+  { name: 'tvids', domain: 'tvids.icu', searchPath: '/search?q=' },
   { name: 'ghostflix', domain: 'ghostflix.st', searchPath: '/search?q=' },
   { name: 'cinemaos', domain: 'cinemaos.in', searchPath: '/search?q=' },
   { name: 'movienerds', domain: 'movienerds.site', searchPath: '/search?q=' },

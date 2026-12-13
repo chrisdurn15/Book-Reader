@@ -112,6 +112,24 @@ posters are TMDB data, and the sites are thin skins over it. Reading TMDB direct
 episode list and a poster for every title in one place — it needs an API key decision (the sites embed a
 public one in their JavaScript), so it is written down here rather than done.
 
+## Check every server, not just the default
+
+A player mounts with one server already chosen and keeps the rest behind a menu, so **a dead first
+server is indistinguishable from a site with nothing**. Every verdict above that was reached by looking
+at the default server was therefore provisional, and at least one was wrong:
+
+- `tvids.icu` was written off as "no episodes". It lists the **whole show** as real links
+  (`/watch5445/red-dwarf/season-01-episode-06-me2`) and offers **14 server options**; clicking
+  *Server 1 ( Pass )* produced `https://vip.1x2.space/playlist/…`. It is now the one seeded site measured
+  with both complete seasons and playback.
+- `yt.vyla.cc` only played on the seventh provider (VidLink) — the same lesson.
+- `hydrahd.com` mounts `1src.org` as server 1 and shows a *Select a Server* control, but did not stream
+  in any run, and its option list stayed collapsed in the probe. Unresolved, not disproved.
+
+The resolver now does this for every site: `READ_SERVERS_JS` reads whichever alternatives the page
+offers (select options, labelled controls), `pickServerExpression()` chooses one, and `captureStream()`
+tries up to four before reporting `no stream anywhere`.
+
 ## The patterns worth automating
 
 1. **Providers beat aggregators.** The aggregators in the fmhy list embed one of a handful of players,

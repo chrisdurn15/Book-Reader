@@ -568,6 +568,17 @@ export function typeSearchExpression(query: string): string {
 }`;
 }
 
+// The server list is usually collapsed behind a "Servers" / "Select a Server" control. Opening it first
+// is what turns one visible default into the whole list.
+export const OPEN_SERVERS_JS = `() => {
+  for (const el of Array.from(document.querySelectorAll('button,a,[role="button"],[class*="iframe-button" i]'))) {
+    const t = ((el.textContent || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.className || '')).toLowerCase();
+    if (!/select a server|choose a server|servers|server list|switch server/.test(t)) continue;
+    try { el.click(); return true; } catch (e) {}
+  }
+  return false;
+}`;
+
 // A player usually mounts with one server already chosen and keeps the rest behind a menu. A dead first
 // server then looks exactly like "no stream at all" — which is how sites were written off wrongly — so
 // the resolver reads the alternatives the page offers and tries them.

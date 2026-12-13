@@ -18,6 +18,7 @@ import {
   READ_CARDS_JS,
   READ_DETAIL_JS,
   READ_PAGE_STATE_JS,
+  OPEN_SERVERS_JS,
   RETRY_PLAYER_JS,
   READ_SERVERS_JS,
   pickServerExpression,
@@ -1207,11 +1208,21 @@ async function captureStream(pageUrl: string, avoidHosts: string[] = []): Promis
   }
 
   // The player may be holding its alternatives behind a menu. A dead first server is otherwise
-  // indistinguishable from a site with nothing, which is the mistake this loop exists to stop.
-  const servers = await bridge.evalInPage<string[]>(READ_SERVERS_JS, 4000).catch(() => [] as string[]);
+  // indistinguishable from a site with nothing, which is the mistake this loop exists to stop. Every
+  // option is tried, in order, and the sweep ends the moment one of them serves — no further searching
+  // after a working source is found.
+  const servers = await bridge
+    .evalInPage<string[]>(OPEN_SERVERS_JS, 3000)
+    .then(() => bridge.evalInPage<string[]>(READ_SERVERS_JS, 4000))
+    .catch(() => [] as string[]);
   if (servers.length > 0) {
     log('servers offered: ' + servers.join(', '));
-    for (const name of servers.slice(0, 4)) {
+    const sweepDeadline = Date.now() + 30000;
+    for (const name of servers.slice(0, 12)) {
+      if (Date.now() > sweepDeadline) {
+        log('out of time on the server list');
+        break;
+      }
       const picked = await bridge.evalInPage<boolean>(pickServerExpression(name), 3000).catch(() => false);
       if (!picked) continue;
       const hit = await bridge.waitForMedia(6000);

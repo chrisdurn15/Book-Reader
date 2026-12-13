@@ -30,6 +30,7 @@ import {
   episodesCoverSeasons,
   selectSeasonExpression,
   onePerFamily,
+  posterForId,
   preferCandidateFamily,
   classifyProvider,
   detailUrl,
@@ -589,6 +590,8 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
   while (Date.now() < deadline) {
     const detail = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000);
     if (detail) {
+      // The id this page is about, for a generated poster and for looking the episode up elsewhere.
+      detail.tmdbId = showIdFromUrl(pageUrl) ?? showIdFor(pageUrl) ?? undefined;
       // A trailer iframe is playable, so it would otherwise be offered as the film itself.
       const players = playerUrlsForHost(detail.urls, fs.domain).filter((u) => !isTrailerUrl(u));
       // When the player is an embed on another host, the frontside's own "/watch/…" page is just a
@@ -606,7 +609,7 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
             episodes: every,
             title: titleOf(detail, card.title),
             year: yearOf(detail.year) || yearOf(card.year),
-            thumb: detail.thumb || '',
+            thumb: detail.thumb || posterForId(detail.tmdbId ?? ''),
             source: detail.source || fs.domain,
           };
         }
@@ -619,7 +622,7 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
             episodes: whole,
             title: titleOf(detail, card.title),
             year: yearOf(detail.year) || yearOf(card.year),
-            thumb: detail.thumb || '',
+            thumb: detail.thumb || posterForId(detail.tmdbId ?? ''),
             source: detail.source || fs.domain,
             complete: true,
           };
@@ -1002,7 +1005,7 @@ export async function searchFmhyOnDevice(
           }
           const id = slugId(detail.title || card.title, q);
           if (results.some((r) => r.id === id)) continue;
-          const poster = card.thumb || detail.thumb || '';
+          const poster = card.thumb || detail.thumb || posterForId(detail.tmdbId ?? '');
           const kind = card.kind === 'show' ? 'show' : card.kind === 'movie' ? 'movie' : undefined;
           const effective = kind ?? (detail.episodes.length > 0 ? 'show' : undefined);
           const whole = coversEverything(detail, effective, want);
@@ -1621,8 +1624,9 @@ export async function loadFmhyItemOnDevice(id: string): Promise<VideoItem> {
       (classifyProvider(detail.urls) ?? 'link') +
       '). The hidden browser only appears if the site asks for a human check.',
     publicDomain: false,
-    // The picture the listing showed, so the item screen is not a bare title.
-    thumb: detail.thumb || '',
+    // The picture the listing showed, or one generated from the show's id, so the item screen is not a
+    // bare title.
+    thumb: detail.thumb || posterForId(detail.tmdbId ?? '', episodes.length > 0 ? 'show' : 'movie'),
     episodes,
   };
 }

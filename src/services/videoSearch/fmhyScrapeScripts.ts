@@ -32,6 +32,8 @@ export type FrontsideDetail = {
   thumb: string;
   source: string;
   docTitle?: string;
+  // The TMDB id this page is about, when the site says so — in the URL or in the player it embeds.
+  tmdbId?: string;
   // True when the only URL is the site's own movie page (no embed could be read from the DOM).
   page?: boolean;
   // True when the episode list covers the first and last season the page advertises — see
@@ -410,6 +412,14 @@ export const PROVIDER_TEMPLATES: string[] = [
   'https://cinemaos.in/watch/tv/{id}?season={s}&episode={e}',
   'https://movienerds.site/watch/tv/{id}?season={s}&episode={e}',
 ];
+
+// A poster for any title whose TMDB id is known, generated on demand. Several of these sites use exactly
+// this for their share images, and it means a source with no artwork of its own still gets a card with a
+// picture instead of a blank row.
+export function posterForId(id: string, kind?: 'movie' | 'show'): string {
+  if (!id || !/^\d+$/.test(id)) return '';
+  return 'https://tmdb-og-generator.vercel.app/api/og?type=' + (kind === 'movie' ? 'movie' : 'tv') + '&id=' + id;
+}
 
 // The TMDB-backed frontsides address a show by its TMDB id, which is the same number in every one of
 // them: an episode one site cannot serve can be looked for on another without searching at all. The

@@ -810,6 +810,11 @@ export default function VideosScreen() {
     const direct = it.episodes.filter((e) => isDirectMediaUrl(e.url));
     const allBytes = direct.reduce((n, e) => n + (e.size ?? 0), 0);
     const single = it.episodes.length === 1 ? it.episodes[0] : null;
+    // Other sites that listed this same title: the first working source is where it opens, and this is
+    // how the person cycles to another one when that source will not play.
+    const others = results.filter(
+      (r) => r.id !== it.id && r.title.trim().toLowerCase() === it.title.trim().toLowerCase(),
+    );
     return (
       <View style={{ paddingHorizontal: 18, paddingTop: 14 }}>
         <View style={{ flexDirection: 'row', gap: 14 }}>
@@ -847,6 +852,23 @@ export default function VideosScreen() {
             smallButton('Download all' + (allBytes ? ' (' + formatSize(allBytes) + ')' : ''), () => confirmDownload(direct, 'Download all'))
           ) : null}
         </View>
+        {others.length > 0 && (
+          <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
+            <Text style={{ color: theme.muted, fontSize: 13 }}>Also on</Text>
+            {others.map((r) => (
+              <Pressable
+                key={r.id}
+                onPress={() => {
+                  closeItem();
+                  void openItem(r.id);
+                }}
+                style={[styles.chip, { backgroundColor: theme.bar, borderColor: theme.muted + '55' }]}
+              >
+                <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>{r.source || 'source'}</Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
       </View>
     );
   }

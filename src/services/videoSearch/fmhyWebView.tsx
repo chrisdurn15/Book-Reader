@@ -1290,11 +1290,16 @@ async function captureStream(pageUrl: string, avoidHosts: string[] = []): Promis
   // The player may be holding its alternatives behind a menu. A dead first server is otherwise
   // indistinguishable from a site with nothing, which is the mistake this loop exists to stop. Every
   // option is tried, in order, and the sweep ends the moment one of them serves — no further searching
-  // after a working source is found.
-  const servers = await bridge
-    .evalInPage<string[]>(OPEN_SERVERS_JS, 3000)
-    .then(() => bridge.evalInPage<string[]>(READ_SERVERS_JS, 4000))
-    .catch(() => [] as string[]);
+  // after a working source is found. The menu is built after it is opened, so the read waits, and
+  // re-reads once if it came back with a single entry (that is the button, not the list).
+  await bridge.evalInPage<boolean>(OPEN_SERVERS_JS, 3000).catch(() => false);
+  await sleep(900);
+  let servers = await bridge.evalInPage<string[]>(READ_SERVERS_JS, 4000).catch(() => [] as string[]);
+  if (servers.length <= 1) {
+    await sleep(1200);
+    const more = await bridge.evalInPage<string[]>(READ_SERVERS_JS, 4000).catch(() => [] as string[]);
+    if (more.length > servers.length) servers = more;
+  }
   if (servers.length > 0) {
     log('servers offered: ' + servers.join(', '));
     const sweepDeadline = Date.now() + 30000;

@@ -556,13 +556,14 @@ export default function VideosScreen() {
         // say which sites were checked and leave the choice to the person instead of taking the screen.
         console.log('[fmhy] nothing is serving ' + track.uri);
         Alert.alert(
-          'No source is playing this episode',
+          'Try this one by hand?',
           (alt.tried.length > 0
             ? 'Checked ' + alt.tried.slice(0, 3).join(', ') + (alt.tried.length > 3 ? ' and ' + (alt.tried.length - 3) + ' more' : '') + '. '
-            : '') + 'None of them can play it right now. Opening the site is the only thing left, and it may show the same thing.',
+            : '') +
+            'None of them started on their own. Some players only run once someone presses play — the page may need a tap, and possibly a server picked from its menu.',
           [
             { text: 'Close', style: 'cancel', onPress: () => stopPlaying() },
-            { text: 'Open the site', onPress: () => { setWebState('loading'); setWebPage(track.uri); } },
+            { text: 'Open it — press play', onPress: () => { setWebState('loading'); setWebPage(track.uri); } },
           ],
         );
         return;

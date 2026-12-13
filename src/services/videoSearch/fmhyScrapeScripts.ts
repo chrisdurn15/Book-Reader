@@ -428,7 +428,18 @@ export const READ_CARDS_JS = `() => {
   const posterOf = (node) => {
     if (!node) return '';
     const img = node.tagName === 'IMG' ? node : node.querySelector('img');
-    if (!img) return '';
+    if (!img) {
+      // Older clones paint the poster as a CSS background instead of an <img>.
+      const holders = [node, ...node.querySelectorAll('div,span,a,li')].slice(0, 6);
+      for (const holder of holders) {
+        let bg = '';
+        try { bg = getComputedStyle(holder).backgroundImage || ''; } catch (e) {}
+        const m = /url\\(["']?(.+?)["']?\\)/.exec(bg);
+        if (!m || !m[1] || /^data:/i.test(m[1])) continue;
+        try { return new URL(m[1], location.href).href; } catch (e) { return m[1]; }
+      }
+      return '';
+    }
     let src = img.getAttribute('src') || img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || '';
     if (!src) {
       const set = img.getAttribute('srcset') || img.getAttribute('data-srcset') || '';
@@ -743,6 +754,19 @@ export const READ_DETAIL_JS = `() => {
   try { year = (document.querySelector('h2') || {}).textContent || ''; } catch (e) {}
   let thumb = '';
   try { const m = document.querySelector('meta[property="og:image"]'); if (m) thumb = m.getAttribute('content') || ''; } catch (e) {}
+  // Not every page has og:image, and the poster is usually right there as an <img> — hydrahd's is
+  // alt="Red Dwarf poster" on a TMDB url. Without this the title card has no picture at all.
+  if (!thumb) {
+    try {
+      const imgs = Array.from(document.querySelectorAll('img'));
+      const isLogo = (i) => /logo|icon|sprite|avatar/i.test((i.getAttribute('alt') || '') + ' ' + (i.className || ''));
+      const pick = imgs.find((i) => /poster|cover|keyart/i.test(
+          (i.getAttribute('alt') || '') + ' ' + (i.className || '') + ' ' + ((i.parentElement && i.parentElement.className) || '')))
+        || imgs.find((i) => /image\\.tmdb\\.org\\/t\\/p\\//i.test(i.currentSrc || i.src || '') && !isLogo(i))
+        || null;
+      if (pick) thumb = new URL(pick.currentSrc || pick.src, location.href).href;
+    } catch (e) {}
+  }
   return {
     urls, episodes,
     title: String(title).replace(/\\s+/g, ' ').trim(),

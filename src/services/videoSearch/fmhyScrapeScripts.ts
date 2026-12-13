@@ -5,29 +5,16 @@
 
 export type Frontside = { name: string; domain: string; searchPath: string };
 
-// Bundled fallback list. The app normally refreshes this from fmhy.net at search time
-// (see fmhySources.ts); this copy is used when fmhy cannot be reached.
+// Bundled fallback list: used when fmhy cannot be reached, and merged in on every search. Kept short on
+// purpose — discovery supplies the real list, and every extra seed is a site the app may try to search.
+// The three below were measured playing episodes the busier sites cannot (FRONTSIDE-MINING.md), and
+// arrowtv is the one aggregator kept because its search is what reliably returns items with episode
+// lists; the rest of the old list was removed with the multi-server narrowing.
 export const FRONTSIDES: Frontside[] = [
-  // Kept as seeds because they were measured playing an episode the busier sites cannot: Red Dwarf
-  // S1E6, a 29 minute video with no Referer needed. Sites learned to work are ranked above these; they
-  // are here for a cold start (see FRONTSIDE-MINING.md).
   { name: 'ghostflix', domain: 'ghostflix.st', searchPath: '/search?q=' },
   { name: 'cinemaos', domain: 'cinemaos.in', searchPath: '/search?q=' },
   { name: 'movienerds', domain: 'movienerds.site', searchPath: '/search?q=' },
-  { name: '7movies', domain: '7movies.mn', searchPath: '/search/?q=' },
   { name: 'arrowtv', domain: 'arrowtv.net', searchPath: '/search/?q=' },
-  { name: 'toflix', domain: 'toflix.co', searchPath: '/search/?q=' },
-  { name: 'cinezo', domain: 'cinezo.st', searchPath: '/search/?q=' },
-  { name: 'catflix', domain: 'catflix.mov', searchPath: '/search?q=' },
-  { name: 'coreflix', domain: 'coreflix.tv', searchPath: '/search?q=' },
-  { name: 'movienerds', domain: 'movienerds.site', searchPath: '/search?q=' },
-  { name: 'azmovies', domain: 'azmovies.to', searchPath: '/search?q=' },
-  { name: 'reeflix', domain: 'reeflix.st', searchPath: '/search?q=' },
-  { name: 'flixer', domain: 'flixer.gd', searchPath: '/search?q=' },
-  { name: '111flix', domain: '111flix.net', searchPath: '/search/?q=' },
-  { name: 'popcorn', domain: 'popcornmovies.st', searchPath: '/search?q=' },
-  { name: 'vuflix', domain: 'vuflix.co', searchPath: '/search?q=' },
-  { name: 'movienig', domain: 'movienig.ht', searchPath: '/search?q=' },
 ];
 
 // A result card. `thumb` is the poster the site itself renders, and `kind` is what its URL says the

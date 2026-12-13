@@ -131,6 +131,7 @@ const SERVICE_DECKS: DeckDef[] = [
   { id: 'tmdb-on-disney', subject: 'on Disney+', source: 'TMDB', kind: 'show', ttlMs: 30 * 60 * 1000, fetch: null as never },
   { id: 'tmdb-on-apple', subject: 'on Apple TV+', source: 'TMDB', kind: 'show', ttlMs: 30 * 60 * 1000, fetch: null as never },
   { id: 'tmdb-on-peacock', subject: 'on Peacock', source: 'TMDB', kind: 'show', ttlMs: 30 * 60 * 1000, fetch: null as never },
+  { id: 'tmdb-on-hbo', subject: 'on HBO Max', source: 'TMDB', kind: 'show', ttlMs: 30 * 60 * 1000, fetch: null as never },
 ];
 
 /**
@@ -146,6 +147,8 @@ const SERVICE_NAMES: Record<string, { name: string; fallback: number; network?: 
   // Peacock's own catalogue is on TMDB and is large (1,087 shows, 1,425 films measured). NBC is its parent
   // network, kept as the fallback for a region that carries the network but not the subscription tier.
   'tmdb-on-peacock': { name: 'Peacock Premium', fallback: 386, network: 6 },
+  // HBO Max is the largest of these catalogues on TMDB (1,882 shows, 2,075 films measured), and HBO (49) is the parent network for a region without the subscription.
+  'tmdb-on-hbo': { name: 'HBO Max', fallback: 1899, network: 49 },
 };
 
 /**

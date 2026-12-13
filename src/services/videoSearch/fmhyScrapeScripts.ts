@@ -376,9 +376,10 @@ export const PROVIDER_TEMPLATES: string[] = [
 ];
 
 // The TMDB-backed frontsides address a show by its TMDB id, which is the same number in every one of
-// them: an episode one site cannot serve can be looked for on another without searching at all.
+// them: an episode one site cannot serve can be looked for on another without searching at all. The
+// second path is comvie-shaped ("/title/tv/326"), the first is arrowtv-shaped.
 export function showUrlsForId(fs: Frontside, id: string): string[] {
-  return [`https://${fs.domain}/tv/${id}`, `https://${fs.domain}/series/${id}`];
+  return [`https://${fs.domain}/tv/${id}`, `https://${fs.domain}/title/tv/${id}`, `https://${fs.domain}/series/${id}`];
 }
 
 // Which search-route family a URL belongs to. A site's search route is worth remembering, but the
@@ -792,6 +793,10 @@ export const READ_DETAIL_JS = `() => {
       const pick = imgs.find((i) => /poster|cover|keyart/i.test(
           (i.getAttribute('alt') || '') + ' ' + (i.className || '') + ' ' + ((i.parentElement && i.parentElement.className) || '')))
         || imgs.find((i) => /image\\.tmdb\\.org\\/t\\/p\\//i.test(i.currentSrc || i.src || '') && !isLogo(i))
+        // Some clones serve their own artwork with no hint in the markup: a poster is the one image on
+        // the page that is big and taller than it is wide, so that is the last thing to try.
+        || imgs.find((i) => !isLogo(i) && i.naturalWidth >= 180 && i.naturalHeight >= 240
+          && i.naturalHeight > i.naturalWidth)
         || null;
       if (pick) thumb = new URL(pick.currentSrc || pick.src, location.href).href;
     } catch (e) {}

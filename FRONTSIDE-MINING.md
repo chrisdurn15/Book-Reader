@@ -167,6 +167,34 @@ VylaTube remains the one broad source worth a click-based reader: its tiles are 
 clicking one navigates to a hash route that carries the TMDB id, which is exactly what the provider pass
 needs. That is the next piece of decoding rather than another ranking tweak.
 
+## Decoding the next five (positions 6–10)
+
+Continuing down the declared-source list:
+
+| Site | Declared | Search box | What it gives back |
+| --- | --- | --- | --- |
+| `pawflix.foo.ng` (Pawflix) | 41 | **no** | nothing; earlier runs got a 502 |
+| `milkbox.fyi` (MilkBox) | 40 | yes | 3 anchors, 2 tiles, no match |
+| `flixfusion.cyou` (FlixFusion) | 40 | yes | **nothing** — no anchors, no tiles |
+| `zetmoon.live` (ZetMoon) | 39 | **no** | nothing |
+| **`comvie.lol` (Comvie)** | 39 | yes | **works**: opens `/title/tv/326` with episode links |
+
+Comvie is the useful one, and it is a **second decodable family**:
+
+- show page `/title/tv/{tmdbId}` — the id is in the path, so `showIdFromUrl()` reads it;
+- episodes `/watch/tv/{id}?s=<season>&e=<episode>` — the `?s=&e=` shape, which `seasonEpisode()` already
+  understood;
+- seasons behind a dropdown (`div.season-head` "Episodes & Seasons", a `dd-btn`), so it shows one season
+  at a time exactly like arrowtv did;
+- its `og:image` is its own logo, so the poster needs the image heuristic rather than the meta tag.
+
+Two additions came out of it: `/title/tv/{id}` is now one of the id routes the retry probes (third after
+`/tv/{id}`), and the poster fallback finally uses "the one big image that is taller than it is wide", because
+clones like this serve their own artwork with nothing in the markup to identify it.
+
+Of ten broad sources, exactly **two** give a usable page: VylaTube (by clicking a tile) and Comvie (by id).
+The rest have no search box, render nothing readable, or answer with a download index.
+
 ## The patterns worth automating
 
 1. **Providers beat aggregators.** The aggregators in the fmhy list embed one of a handful of players,

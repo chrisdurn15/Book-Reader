@@ -67,8 +67,11 @@ import {
 // list until it has three clean sources or runs out of candidates.
 const SEARCH_RESULTS = 3;
 const SEARCH_ATTEMPTS = 6;
-// Upper bound on detail pages opened per search, one per attempt, so a slow site cannot hold the UI.
-const MAX_DETAIL_PAGES = SEARCH_ATTEMPTS;
+// How many of a site's own matches to show once that site has qualified. Hiding its other cards was
+// what left a search with two rows when one good site had five matches.
+const CARDS_PER_ACCEPTED_SITE = 4;
+// Upper bound on detail pages opened per search, so the whole list is still asked in reasonable time.
+const MAX_DETAIL_PAGES = SEARCH_ATTEMPTS + CARDS_PER_ACCEPTED_SITE;
 // How many other sites an episode is looked for on after its own player had nothing to give. Every
 // ranked site is worth one look; the time budget below is what actually ends the hunt.
 const ALTERNATIVE_SITES = 40;
@@ -688,14 +691,19 @@ async function passChallengeIfNeeded(): Promise<void> {
  * season it happens to display, and a film needs one playable URL. `openCard` decides that from the
  * seasons the page advertises (`episodesCoverSeasons`); this is the fallback for a page that advertises
  * nothing.
+ *
+ * A page with no episodes at all is only complete for a *film*. Two sites that listed no episodes were
+ * counted as complete sources for a show, which is how a search came back with "the whole of Red dwarf
+ * (0 episodes)" and a player row that could not play anything.
  */
-function coversEverything(detail: FrontsideDetail): boolean {
-  if (typeof detail.complete === 'boolean') return detail.complete;
+function coversEverything(detail: FrontsideDetail, kind: string | undefined): boolean {
   const episodes = (detail.episodes ?? []).filter((e) => e.url && !isTrailerUrl(e.url));
   if (episodes.length === 0) {
+    if (kind === 'show') return false;
     // Nothing episodic: a film is complete when there is something to play.
     return (detail.urls ?? []).some((u) => isMediaFile(u) || /^https?:\/\//i.test(u));
   }
+  if (typeof detail.complete === 'boolean') return detail.complete;
   const seasons = new Set<number>();
   for (const ep of episodes) {
     const se = seasonEpisode(ep.url);
@@ -710,8 +718,8 @@ function coversEverything(detail: FrontsideDetail): boolean {
  * every season, but shows no picture and needs a play overlay plus a server menu before anything streams,
  * which is more work than a source that plays on arrival. A source has to be able to show the title.
  */
-function worthUsing(detail: FrontsideDetail, hasPoster: boolean): boolean {
-  return coversEverything(detail) && hasPoster;
+function worthUsing(detail: FrontsideDetail, hasPoster: boolean, kind: string | undefined): boolean {
+  return coversEverything(detail, kind) && hasPoster;
 }
 
 export async function searchFmhyOnDevice(
@@ -760,6 +768,9 @@ export async function searchFmhyOnDevice(
   return bridge.run(async () => {
     const results: VideoResult[] = [];
     const tried: string[] = [];
+    // Cards from sites that did not qualify. Used only if nothing qualifies, so a thin search still
+    // returns something instead of an empty list.
+    const fallbacks: VideoResult[] = [];
     let opened = 0;
     // Sites that answered with something worth showing. The search stops at three of these, not at
     // three attempts: a site that fails costs nothing but its own slice.
@@ -800,7 +811,8 @@ export async function searchFmhyOnDevice(
         await passChallengeIfNeeded();
         fingerprint = await siteFingerprint();
         const known = await profileFor(fs.domain, fingerprint);
-        if (known.from && known.from !== fs.domain) {
+        // Only worth a line when that shape gave this site a non-default recipe to start from.
+        if (known.from && known.from !== fs.domain && known.search?.strategy === 'url') {
           log('this looks like ' + known.from + ' (' + fingerprint + ')');
         }
 
@@ -887,12 +899,14 @@ export async function searchFmhyOnDevice(
           () => {},
         );
       }
-      // One card per site: a site's own results can fill the detail budget by themselves (three
-      // "Red Dwarf" entries is normal), and then the sites after it are never asked at all.
+      // Once a site has answered with something worth showing, everything else it listed for this
+      // query is shown too: a site's own results belong together, and hiding four of its five matches
+      // is what left a search with two rows. Sites that do not qualify contribute one card at most.
       let openedHere = 0;
+      let acceptedHere = false;
       for (const card of cards) {
-        if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
-        if (openedHere >= 1) break;
+        if (signal?.aborted || opened >= MAX_DETAIL_PAGES) break;
+        if (openedHere >= (acceptedHere ? CARDS_PER_ACCEPTED_SITE : 1)) break;
         if (Date.now() > deadline) break;
         openedHere++;
         opened++;
@@ -908,10 +922,9 @@ export async function searchFmhyOnDevice(
           const id = slugId(detail.title || card.title, q);
           if (results.some((r) => r.id === id)) continue;
           const poster = card.thumb || detail.thumb || '';
-          const whole = coversEverything(detail);
-          details.set(id, detail);
-          coverage.set(id, { episodes: detail.episodes.length, domain: fs.domain, poster: !!poster, whole });
-          results.push({
+          const kind = card.kind === 'show' ? 'show' : card.kind === 'movie' ? 'movie' : undefined;
+          const whole = coversEverything(detail, kind ?? (detail.episodes.length > 0 ? 'show' : undefined));
+          const result: VideoResult = {
             id,
             title: detail.title || card.title,
             year: detail.year || card.year || '',
@@ -919,32 +932,40 @@ export async function searchFmhyOnDevice(
             publicDomain: false,
             // The poster the site's own card showed: without it the row is blank.
             thumb: poster,
-            kind: card.kind === 'show' ? 'show' : card.kind === 'movie' ? 'movie' : detail.episodes.length > 0 ? 'show' : undefined,
+            kind: kind ?? (detail.episodes.length > 0 ? 'show' : undefined),
             // Grouped by this in the list, because the same title on two sites does not play the same.
             source: fs.name || fs.domain,
-          });
-          // Show it now rather than after the other sites have been asked.
-          onPartial?.(results.slice());
-          // One good card from this site is enough; the next site may have more episodes, so the
-          // search carries on and the listing with the most episodes is the one returned first.
-          if (worthUsing(detail, !!poster)) {
-            clean++;
-            log(
-              fs.domain +
-                ' lists the whole of "' +
-                q +
-                '" (' +
-                detail.episodes.length +
-                ' episodes' +
-                (poster ? ', with a picture' : ', no picture') +
-                ') - ' +
-                clean +
-                '/' +
-                SEARCH_RESULTS,
-            );
-            break;
+          };
+          details.set(id, detail);
+          coverage.set(id, { episodes: detail.episodes.length, domain: fs.domain, poster: !!poster, whole });
+          // Only a site that qualified gets its cards shown; the rest are kept aside in case nothing
+          // qualifies at all, so a thin search still offers something instead of nothing.
+          const qualified = worthUsing(detail, !!poster, kind ?? (detail.episodes.length > 0 ? 'show' : undefined));
+          if (qualified) {
+            results.push(result);
+            // Show it now rather than after the other sites have been asked.
+            onPartial?.(results.slice());
+            if (!acceptedHere) {
+              clean++;
+              acceptedHere = true;
+              log(
+                fs.domain +
+                  ' lists the whole of "' +
+                  q +
+                  '" (' +
+                  detail.episodes.length +
+                  ' episodes' +
+                  (poster ? ', with a picture' : ', no picture') +
+                  ') - ' +
+                  clean +
+                  '/' +
+                  SEARCH_RESULTS,
+              );
+            }
+          } else {
+            fallbacks.push(result);
+            tried.push(fs.name + ': partial (' + detail.episodes.length + ' episodes)');
           }
-          tried.push(fs.name + ': partial (' + detail.episodes.length + ' episodes)');
         } catch (e) {
           tried.push(fs.name + ' detail: ' + messageOf(e));
         }
@@ -972,10 +993,15 @@ export async function searchFmhyOnDevice(
     if (best && bestInfo) {
       void noteTitleSite(q, bestInfo.domain).catch(() => {});
     }
-    // Three rows at most: the clean sources first, and partial ones only to fill the gaps when fewer
-    // than three sources had the whole title. Nothing is shown for a site that was merely attempted.
-    if (results.length > SEARCH_RESULTS) {
-      for (const dropped of results.splice(SEARCH_RESULTS)) details.delete(dropped.id);
+    // Every card from a qualified site is kept (that is the point: four matches on one good site is
+    // four results), but a runaway list is capped.
+    const maxRows = SEARCH_RESULTS * CARDS_PER_ACCEPTED_SITE;
+    if (results.length > maxRows) {
+      for (const dropped of results.splice(maxRows)) details.delete(dropped.id);
+    }
+    // Nothing qualified: offer what the sites did list rather than an empty screen.
+    if (results.length === 0 && fallbacks.length > 0) {
+      results.push(...fallbacks.slice(0, SEARCH_RESULTS));
     }
 
     if (results.length === 0 && tried.length === 0) tried.push('no frontside could be loaded');
@@ -1094,7 +1120,14 @@ export async function resolveFmhyStreamElsewhere(
   return bridge.run(async () => {
     // A person is waiting, so the whole hunt is bounded; the page they asked for already failed.
     const deadline = Date.now() + ALTERNATIVE_BUDGET_MS;
-    log('looking for show ' + id + ' on ' + candidates.map((c) => c.domain).join(', '));
+    // Eight names is enough to see the order; the rest are noise in a phone log.
+    log(
+      'looking for show ' +
+        id +
+        ' on ' +
+        candidates.slice(0, 8).map((c) => c.domain).join(', ') +
+        (candidates.length > 8 ? ' and ' + (candidates.length - 8) + ' more' : ''),
+    );
     const out_of_time = (): boolean => {
       if (stopped?.()) {
         log('the person moved on; abandoning the search for another site');
@@ -1203,25 +1236,36 @@ export async function resolveFmhyStreamElsewhere(
             break;
           }
           const episodes = (Array.isArray(detail.episodes) ? detail.episodes : []).filter((e) => e.url);
-          const match =
+          const byEpisode =
             want.season != null && want.episode != null
               ? episodes.find((e) => {
                   const se = seasonEpisode(e.url);
                   return se.season === want.season && se.episode === want.episode;
                 })
               : null;
-          if (!match) {
-            log(fs.domain + ': has the show but not S' + want.season + ' E' + want.episode);
+          // Unknown episode numbers are not a reason to give up: the row that failed may have been a
+          // bare player page, and then the site's own first episode (or player) is the thing to try.
+          const fallbackTarget =
+            episodes[0]?.url ??
+            (detail.urls ?? []).find((u) => !isMediaFile(u) && !isTrailerUrl(u)) ??
+            (detail.urls ?? [])[0];
+          const target = byEpisode?.url ?? (want.season == null || want.episode == null ? fallbackTarget : undefined);
+          if (!target) {
+            log(
+              want.season != null && want.episode != null
+                ? fs.domain + ': has the show but not S' + want.season + ' E' + want.episode
+                : fs.domain + ': has the show but nothing to open',
+            );
             break;
           }
-          log(fs.domain + ' has it at ' + match.url);
-          const hit = await captureStream(match.url, avoid);
+          log(fs.domain + ' has it at ' + target);
+          const hit = await captureStream(target, avoid);
           if (!hit) {
             log(fs.domain + ': its player had nothing either');
             void noteSiteOutcome(fs.domain, false).catch(() => {});
             break;
           }
-          return worked(fs, match.url, hit);
+          return worked(fs, target, hit);
         } catch (e) {
           log(fs.domain + ' could not be tried: ' + messageOf(e));
         }

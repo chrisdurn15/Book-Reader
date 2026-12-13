@@ -509,14 +509,18 @@ async function writeSaved(list: SavedVideo[]) {
 }
 
 const prefsFile = (FileSystem.documentDirectory ?? '') + 'video-prefs.json';
-export type VideoPrefs = { autoplay: boolean };
+export type VideoPrefs = {
+  autoplay: boolean;
+  /** Keep playing when the app goes to the background. Needs the native flags; see app.json. */
+  background: boolean;
+};
 
 export async function loadVideoPrefs(): Promise<VideoPrefs> {
   try {
     const info = await FileSystem.getInfoAsync(prefsFile);
-    if (info.exists) return { autoplay: true, ...JSON.parse(await FileSystem.readAsStringAsync(prefsFile)) };
+    if (info.exists) return { autoplay: true, background: false, ...JSON.parse(await FileSystem.readAsStringAsync(prefsFile)) };
   } catch {}
-  return { autoplay: true };
+  return { autoplay: true, background: false };
 }
 
 export async function saveVideoPrefs(prefs: VideoPrefs) {

@@ -179,6 +179,9 @@ export default function VideosScreen() {
   const nowPlaying = playlist ? playlist.tracks[playlist.index] : null;
   const hasNext = !!playlist && playlist.index + 1 < playlist.tracks.length;
   const [autoplay, setAutoplay] = useState(true);
+  // Keep playing when the app is put in the background (and allow picture-in-picture where the system does
+  // it). The preference is ours; whether it can work is the native build's, see app.json.
+  const [background, setBackground] = useState(false);
   const player = useVideoPlayer(null);
   // Set when a new video should start as soon as it has loaded; a play() sent while it is
   // still loading can be dropped.
@@ -353,6 +356,17 @@ export default function VideosScreen() {
     );
   });
 
+  // The player's own flags: playing on after the app leaves the foreground, and the lock-screen card that
+  // makes that state visible (and pausable) instead of mysterious.
+  useEffect(() => {
+    try {
+      player.staysActiveInBackground = background;
+      player.showNowPlayingNotification = background;
+    } catch {
+      // A player that is not ready yet takes these on the next mount; they are properties, not events.
+    }
+  }, [player, background]);
+
   useEventListener(player, 'playingChange', ({ isPlaying }) => {
     if (isPlaying && nowPlaying?.needsStream) console.log('[play] stream is playing');
   });
@@ -438,7 +452,11 @@ export default function VideosScreen() {
 
   useEffect(() => {
     let alive = true;
-    loadVideoPrefs().then((p) => alive && setAutoplay(p.autoplay));
+    loadVideoPrefs().then((p) => {
+      if (!alive) return;
+      setAutoplay(p.autoplay);
+      setBackground(p.background);
+    });
     // The shelves are chosen per mount, never per render, so scrolling or opening the player cannot
     // change them.
     void continueWatching().then((entries) => alive && setWatched(entries));
@@ -475,7 +493,12 @@ export default function VideosScreen() {
 
   function toggleAutoplay(on: boolean) {
     setAutoplay(on);
-    void saveVideoPrefs({ autoplay: on });
+    void saveVideoPrefs({ autoplay: on, background });
+  }
+
+  function toggleBackground(on: boolean) {
+    setBackground(on);
+    void saveVideoPrefs({ autoplay, background: on });
   }
 
   // ---------- source watchdog ----------
@@ -977,7 +1000,17 @@ export default function VideosScreen() {
 
   const playerBlock = nowPlaying && !webPage && !resolving && (
     <View style={{ backgroundColor: '#000' }}>
-      <VideoView player={player} style={styles.video} fullscreenOptions={{ enable: true }} contentFit="contain" />
+      <VideoView
+        player={player}
+        style={styles.video}
+        fullscreenOptions={{ enable: true }}
+        contentFit="contain"
+        allowsPictureInPicture
+        // With the toggle on, leaving the app shrinks the video into the system's own picture-in-picture window
+        // instead of stopping it. Both of these only mean anything in a build that has the native flags - see
+        // the expo-video plugin in app.json.
+        startsPictureInPictureAutomatically={background}
+      />
       {/* Two rows, each a line of its own: the episode faces what comes next, and the autoplay switch faces the
           invitation. Nothing is centred and nothing is stacked, so the eye reads across rather than down. */}
       <View style={[styles.nowRow, { backgroundColor: vt.surface, alignItems: 'flex-start' }]}>
@@ -993,14 +1026,18 @@ export default function VideosScreen() {
             )}
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
-            {many ? (
-              <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
-                <Text style={{ color: vt.muted, fontSize: 13, marginRight: 8 }}>Autoplay next</Text>
-                <Switch value={autoplay} onValueChange={toggleAutoplay} />
+            <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, flexWrap: 'wrap', gap: 12 }}>
+              {many && (
+                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                  <Text style={{ color: vt.muted, fontSize: 12, marginRight: 6 }}>Autoplay</Text>
+                  <Switch value={autoplay} onValueChange={toggleAutoplay} />
+                </View>
+              )}
+              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                <Text style={{ color: vt.muted, fontSize: 12, marginRight: 6 }}>In background</Text>
+                <Switch value={background} onValueChange={toggleBackground} />
               </View>
-            ) : (
-              <View style={{ flex: 1 }} />
-            )}
+            </View>
             <Pressable
               onPress={startParty}
               hitSlop={8}

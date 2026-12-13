@@ -53,7 +53,13 @@ then the video plays in `expo-video`. The in-app WebView overlay is only a fallb
    site's own search box, then tries URL patterns (`/search/movie/<q>`, `/search?q=`, `/?q=…&search=1`,
    `/browse/<q>`). Each site gets a 22s slice of the 60s budget so one broken site cannot starve the
    others. Result cards must match the query (`titleMatches`) or the trending grid gets returned as
-   "results" — that was the Red Dwarf → Mentalist/Loki bug.
+   "results" — that was the Red Dwarf → Mentalist/Loki bug. A card carries the poster the site itself
+   renders (`thumb`) and, when its URL says so, whether it is a `show` or a `movie` (`kind`); without
+   those the app's rows are blank and unlabelled. `READ_CARDS_JS` also skips UI links that look like
+   cards ("Play", "More Info", platform logos) — they are anchors with icons, not titles.
+   **Search is one search for films and shows**: the screen has no kind tabs, the archive queries both
+   collections at once and labels each item from its `collection`, and the frontside path labels from
+   the card's URL.
 2. **Item** (`openCard` → `loadFmhyItemOnDevice`): the detail page yields
    - `episodes`: anchors carrying `?episode=` — a show's real episode list, title from `<b>` inside the
      anchor, season/episode parsed by `seasonEpisode()`;
@@ -67,11 +73,13 @@ then the video plays in `expo-video`. The in-app WebView overlay is only a fallb
    and reads the media request out of `performance.getEntriesByType('resource')`. The app then plays that
    URL in `expo-video` with the header the CDN demands. The hidden browser mutes its players and then
    blanks the page (otherwise you hear a video nobody can see).
-4. **Fallback, in order.** When no stream is read, `resolveFmhyStreamElsewhere()` tries the *same
-   episode on another frontside* (step 5). Only when every site has nothing does the app stop and say so
-   — it offers the site's own page in the in-app WebView overlay (with the existing watchdog) instead of
-   opening it, because a site that could not serve the episode to the app generally cannot serve it to
-   its own page either.
+4. **Fallback, in order.** A refused stream is read **once more** first: `bcdn4` answered the app's
+   player with HTTP 429 because the hidden browser had just fetched the same signed file, and a fresh
+   capture carries a new signature. Then `resolveFmhyStreamElsewhere()` tries the *same episode on
+   another frontside* (step 5). Only when every site has nothing does the app stop and say so — it offers
+   the site's own page in the in-app WebView overlay (with the existing watchdog) instead of opening it,
+   because a site that could not serve the episode to the app generally cannot serve it to its own page
+   either.
 5. **Second site** (`resolveFmhyStreamElsewhere`): two passes. **Pass 1 — learned route:** a site that
    has played before keeps its page shape as a template (`episodeTemplate()`, stored in
    `fmhy-site-records.json`), so `/play?id={id}&type=tv&season={s}&episode={e}` is filled in for the new
@@ -146,6 +154,14 @@ then the video plays in `expo-video`. The in-app WebView overlay is only a fallb
   whose menu is *Reload / Next Server / Cancel*. Cycling on S1E6 walked **Cinezo → CineSrc → FlaxMovies →
   nxsha → VidBolt → VidFast → VidLink**, and only VidLink played. That cycle is the cheapest way to find
   new providers; embedding the other five directly returns nothing.
+- **Only the multi-server section is scraped** (`SOURCE_SECTIONS` in `fmhyScrapeScripts.ts`). The full
+  list is 246 hosts, and walking it made a search slow enough to be useless on the phone; the sites that
+  played were in that section, and the players under them are reached through `PROVIDER_TEMPLATES`
+  regardless. Widen the one array if breadth ever matters more than speed.
+- **`[fmhy] stream refused; reading it again once`** is the 429 retry. `bcdn4.hakunaymatata.com` (and
+  this CDN family) counts requests, so the app's player can be throttled by the capture that preceded
+  it. The fresh read produces a new `sign`/`t`, which is why a second attempt usually plays. If a
+  captured stream still fails, `[player] error on …` names the URL and the CoreMedia reason.
 - **A stream appearing is not the episode.** Four traps, all of which were actually hit while mining:
   - **Ad clips shared across sites.** `subduepaler.cyou/lp/….mp4` (171–282 KB, 0.0–0.2 min) was the
     "stream" for aether.st, catflix.mov, meowly and moviepire; `macdn.aoneroom.com/…-sd.mp4` (4 MB,

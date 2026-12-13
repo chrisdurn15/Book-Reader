@@ -496,14 +496,25 @@ export function typeSearchExpression(query: string): string {
 }`;
 }
 
-// Some frontsides only show a "Play" control on the detail page and then swap in the player.
+// Some frontsides only show a "Play" control on the detail page and then swap in the player. The label
+// pass finds ones that say so; the selector pass finds the many that don't — hydrahd's player is an
+// 80x80 `.video-play-button` with no text at all, and pressing it is what mounts the provider iframe
+// (and the "select a server" options its own page describes).
 export const CLICK_PLAY_JS = `() => {
-  const nodes = Array.from(document.querySelectorAll('a[href], button'));
+  const nodes = Array.from(document.querySelectorAll('a[href], button, [role="button"]'));
   for (const el of nodes) {
     const label = ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
     const href = el.getAttribute('href') || '';
     if (/watchlist|watch list|add to|save to|trailer/i.test(label)) continue;
     if (!/play|watch|stream/i.test(label) && !/\\/(watch|play)\\//i.test(href)) continue;
+    try { el.click(); return true; } catch (e) {}
+  }
+  const overlays = '.video-play-button, [class*="play-button"], [class*="playButton"], [class*="play_button"], .vjs-big-play-button, .jw-big-play, [class*="play-overlay"], [class*="play-overlay"], [class*="poster-play"], [class*="cover-play"]';
+  for (const el of Array.from(document.querySelectorAll(overlays))) {
+    let r;
+    try { r = el.getBoundingClientRect(); } catch (e) { continue; }
+    // A real control on screen, not a hidden template of one.
+    if (!r || r.width < 16 || r.height < 16) continue;
     try { el.click(); return true; } catch (e) {}
   }
   return false;

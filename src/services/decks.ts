@@ -105,6 +105,11 @@ const POOL: DeckDef[] = [
   { id: 'tmdb-popular-movies', label: 'Popular films', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: tmdbDeck('movie/popular?language=en', 'movie') },
   { id: 'tmdb-popular-tv', label: 'Popular shows', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: tmdbDeck('tv/popular?language=en', 'show') },
   { id: 'tmdb-top-rated', label: 'Highest rated', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: topRatedMixed },
+  // Variants per shelf, so ⟳ replaces a list with a genuinely different one.
+  { id: 'tmdb-trending-shows', label: 'Trending shows', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: tmdbDeck('trending/tv/day?language=en', 'show') },
+  { id: 'tmdb-top-rated-shows', label: 'Best shows', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: tmdbDeck('tv/top_rated?language=en', 'show') },
+  { id: 'tmdb-trending-films', label: 'Trending films', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: tmdbDeck('trending/movie/day?language=en', 'movie') },
+  { id: 'tmdb-top-rated-films', label: 'Best films', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: tmdbDeck('movie/top_rated?language=en', 'movie') },
   {
     id: 'live-now',
     label: 'On now',
@@ -120,18 +125,26 @@ const POOL: DeckDef[] = [
   },
 ];
 
+// The home screen shows two shelves, one of each kind, so there is always something for either mood. Each
+// shelf rotates through its variants on mount and on ⟳, which is why there is more than one id per list.
+const SHOW_IDS = ['tmdb-popular-tv', 'tmdb-trending-shows', 'tmdb-top-rated-shows'];
+const FILM_IDS = ['tmdb-popular-movies', 'tmdb-trending-films', 'tmdb-top-rated-films'];
+
 const cache = new Map<string, { at: number; items: DeckItem[] }>();
 
-// The last picks, so two consecutive opens never look the same.
-let recent: string[] = [];
+// The last picks per shelf, so two consecutive opens never look the same.
+const recent: Record<'show' | 'film', string[]> = { show: [], film: [] };
 
-function choose(exclude: string[] = []): DeckDef {
-  const banned = new Set([...exclude, ...recent]);
-  let choices = POOL.filter((d) => !banned.has(d.id));
-  if (choices.length === 0) choices = POOL.filter((d) => !exclude.includes(d.id));
-  if (choices.length === 0) choices = POOL;
-  const pick = choices[Math.floor(Math.random() * choices.length)] ?? POOL[0];
-  recent = [pick.id, ...recent.filter((id) => id !== pick.id)].slice(0, 3);
+function defOf(id: string): DeckDef | undefined {
+  return POOL.find((d) => d.id === id);
+}
+
+function chooseFrom(ids: string[], kind: 'show' | 'film'): DeckDef {
+  const banned = new Set(recent[kind]);
+  const choices = ids.map(defOf).filter((d): d is DeckDef => !!d && !banned.has(d.id));
+  const pool = choices.length > 0 ? choices : ids.map(defOf).filter((d): d is DeckDef => !!d);
+  const pick = pool[Math.floor(Math.random() * pool.length)] ?? defOf(ids[0])!;
+  recent[kind] = [pick.id, ...recent[kind].filter((id) => id !== pick.id)].slice(0, 1);
   return pick;
 }
 
@@ -155,19 +168,56 @@ async function load(def: DeckDef): Promise<Deck | null> {
   }
 }
 
-/** The deck to open with: a fresh random pick, with one alternate tried before giving up. */
-export async function openDeck(exclude: string[] = []): Promise<Deck | null> {
-  const first = choose(exclude);
-  const deck = await load(first);
-  if (deck) return deck;
-  const second = choose([first.id]);
-  if (second.id === first.id) return null;
-  return load(second);
+/** One shelf: the chosen variant, and an alternate of the same kind if it comes back empty. */
+async function loadShelf(ids: string[], kind: 'show' | 'film', exclude: string[] = []): Promise<Deck | null> {
+  const candidates = ids.map(defOf).filter((d): d is DeckDef => !!d && !exclude.includes(d.id));
+  const ordered = [
+    ...candidates.filter((d) => !recent[kind].includes(d.id)),
+    ...candidates.filter((d) => recent[kind].includes(d.id)),
+  ];
+  const first = ordered.length > 0 ? ordered[0] : chooseFrom(ids, kind);
+  for (const def of [first, ...ordered.filter((d) => d.id !== first.id)]) {
+    const deck = await load(def);
+    if (deck) {
+      recent[kind] = [def.id, ...recent[kind].filter((id) => id !== def.id)].slice(0, 1);
+      return deck;
+    }
+  }
+  return null;
+}
+
+/**
+ * The home screen's two shelves: twenty shows and twenty films. They are loaded together and returned in
+ * that order, so the screen can render both without waiting for either.
+ */
+export async function openDecks(exclude: string[] = []): Promise<Deck[]> {
+  const [shows, films] = await Promise.all([loadShelf(SHOW_IDS, 'show', exclude), loadShelf(FILM_IDS, 'film', exclude)]);
+  return [shows, films].filter((d): d is Deck => !!d);
+}
+
+/** ⟳ on one shelf: the next list of that kind, cycling through its variants rather than alternating two. */
+export async function shuffleShelf(kind: 'show' | 'film', current: string): Promise<Deck | null> {
+  const ids = kind === 'show' ? SHOW_IDS : FILM_IDS;
+  const index = ids.indexOf(current);
+  const order = [...ids.slice(index + 1), ...ids.slice(0, Math.max(index, 0))];
+  for (const id of order) {
+    const def = defOf(id);
+    if (!def || id === current) continue;
+    const deck = await load(def);
+    if (deck) {
+      recent[kind] = [def.id];
+      return deck;
+    }
+  }
+  const def = defOf(current);
+  if (!def) return null;
+  cache.delete(def.id);
+  return load(def);
 }
 
 /** Pull-to-refresh: the same shelf, refetched. */
 export async function refreshDeck(id: string): Promise<Deck | null> {
-  const def = POOL.find((d) => d.id === id);
+  const def = defOf(id);
   if (!def) return null;
   cache.delete(def.id);
   return load(def);

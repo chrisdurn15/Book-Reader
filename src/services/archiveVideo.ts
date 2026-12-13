@@ -98,6 +98,11 @@ function first(v: unknown): string {
   return v == null ? '' : String(v);
 }
 
+/** The Archive's own picture for an item: its uploaded poster if it has one, otherwise a frame. */
+export function archiveThumb(identifier: string): string {
+  return 'https://archive.org/services/img/' + encodeURIComponent(identifier);
+}
+
 function isPublicDomain(license: unknown): boolean {
   return /publicdomain|creativecommons/i.test(first(license));
 }
@@ -201,11 +206,15 @@ export async function searchVideos(
   // still has to tell the player what it opened.
   const cols = [...MOVIE_COLLECTIONS, ...TV_COLLECTIONS].join(' OR ');
   const tvCols = new Set(TV_COLLECTIONS.map((c) => c.toLowerCase()));
-  const base = `mediatype:movies AND collection:(${cols}) AND -access-restricted-item:true`;
+  // The curated collections first, because their metadata is complete. Then the whole of `mediatype:movies`,
+  // which is where the community's own uploads live — restricting to the curated lists is why a search for
+  // an ordinary title found almost nothing.
+  const curated = `mediatype:movies AND collection:(${cols}) AND -access-restricted-item:true`;
+  const broad = 'mediatype:movies AND -access-restricted-item:true';
   const run = async (q: string) => {
     const params = [
       'q=' + encodeURIComponent(q),
-      ...['identifier', 'title', 'year', 'runtime', 'licenseurl', 'collection'].map((f) => 'fl%5B%5D=' + f),
+      ...['identifier', 'title', 'year', 'runtime', 'licenseurl', 'collection', 'description'].map((f) => 'fl%5B%5D=' + f),
       'sort%5B%5D=' + encodeURIComponent('downloads desc'),
       'rows=' + PAGE_SIZE,
       'page=' + page,
@@ -230,35 +239,47 @@ export async function searchVideos(
           year: first(d.year).slice(0, 4),
           runtime: first(d.runtime),
           publicDomain: isPublicDomain(d.licenseurl),
-          thumb: 'https://archive.org/services/img/' + encodeURIComponent(String(d.identifier)),
+          // The Archive's own image service: an item's first frame or its uploaded poster.
+          thumb: archiveThumb(String(d.identifier)),
           kind: (Array.isArray(d.collection) ? d.collection : [d.collection])
             .map((c: unknown) => String(c).toLowerCase())
             .some((c: string) => tvCols.has(c))
             ? ('show' as const)
-            : ('movie' as const),
+            : undefined,
         })),
     };
   };
-  // With no search words, show the most watched full-length films and shows rather than short clips.
   const info = () => 'Searched for "' + terms + '" (typed: "' + query.trim() + '"): ' + asked.join(', ');
   if (!terms) {
-    const r = await run(base);
+    const r = await run(broad);
     return { ...r, info: info(), mode: 'title' };
   }
   if (page > 1) {
-    const r = await run(mode === 'text' ? `(${terms}) AND ${base}` : `title:(${terms}) AND ${base}`);
+    const r = await run(mode === 'text' ? `(${terms}) AND ${broad}` : `title:(${terms}) AND ${broad}`);
     return { ...r, info: info(), mode };
   }
-  // Title matches are far more precise; fall back to all text when the title finds little.
-  const byTitle = await run(`title:(${terms}) AND ${base}`);
-  if (byTitle.total >= 5) return { ...byTitle, info: info(), mode: 'title' };
-  const byText = await run(`(${terms}) AND ${base}`);
-  const seen = new Set(byTitle.results.map((r) => r.id));
-  const results = byTitle.results.concat(byText.results.filter((r) => !seen.has(r.id)));
+  // Curated title matches are the most precise; then title matches anywhere; then all text anywhere.
+  const byCurated = await run(`title:(${terms}) AND ${curated}`);
+  if (byCurated.total >= 5) return { ...byCurated, info: info(), mode: 'title' };
+  const byTitle = await run(`title:(${terms}) AND ${broad}`);
+  if (byTitle.total >= 5) {
+    const seen = new Set(byCurated.results.map((r) => r.id));
+    return {
+      total: Math.max(byCurated.total + byTitle.total - byCurated.results.filter((r) => r.id).length, byTitle.total),
+      results: byCurated.results.concat(byTitle.results.filter((r) => !seen.has(r.id))),
+      info: info(),
+      mode: 'title',
+    };
+  }
+  const byText = await run(`(${terms}) AND ${broad}`);
+  const seen = new Set([...byCurated.results, ...byTitle.results].map((r) => r.id));
+  const results = [...byCurated.results, ...byTitle.results.filter((r) => !seen.has(r.id))];
+  const merged = new Set(results.map((r) => r.id));
+  const all = results.concat(byText.results.filter((r) => !merged.has(r.id)));
   return {
-    // The all-text matches include the title matches, so its count is the real total.
-    total: Math.max(results.length, byText.total),
-    results,
+    // The all-text matches include the others, so its count is the real total.
+    total: Math.max(all.length, byText.total),
+    results: all,
     info: info(),
     mode: 'text',
   };
@@ -456,6 +477,8 @@ export async function loadVideoItem(id: string, source: VideoSource = 'archive')
     year: first(md.year || md.date).slice(0, 4),
     description: first(md.description).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1500),
     publicDomain: isPublicDomain(md.licenseurl),
+    // The item's own picture, so the episode rows carry a still instead of a blank tile.
+    thumb: archiveThumb(id),
     episodes,
   };
 }

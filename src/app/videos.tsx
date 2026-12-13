@@ -8,7 +8,7 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { videoTheme } from '../constants/videoTheme';
 import { avoidStreamHost, forgetStream, resolveStream, type ResolvedStream } from '../services/videoSearch/playback';
 import { noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
-import { openDeck, type Deck, type DeckItem } from '../services/decks';
+import { openDecks, shuffleShelf, type Deck, type DeckItem } from '../services/decks';
 
 import {
   cancelDownload,
@@ -127,6 +127,12 @@ const PLAYER_PROBE_JS = `() => {
 const SOURCE_LOAD_TIMEOUT_MS = 15000;
 const EMBED_GRACE_MS = 25000;
 
+/** Which kind of shelf a deck is, from its items: the two home shelves differ only in this. */
+function deckKind(deck: Deck): 'show' | 'film' {
+  const shows = deck.items.filter((item) => item.kind === 'show').length;
+  return shows > deck.items.length / 2 ? 'show' : 'film';
+}
+
 function epLabel(season: number | null, episode: number | null): string {
   if (season != null && episode != null) return 'S' + season + ' E' + episode;
   if (episode != null) return 'E' + episode;
@@ -173,8 +179,9 @@ export default function VideosScreen() {
   const want: Want = 'any';
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  // The home deck: the screen opens onto content rather than onto a menu (VIDEOS-HOME-SPEC.md).
-  const [deck, setDeck] = useState<Deck | null>(null);
+  // The home shelves: the screen opens onto content rather than onto a menu (VIDEOS-HOME-SPEC.md).
+  // Two of them, one per kind: twenty shows and twenty films.
+  const [decks, setDecks] = useState<Deck[]>([]);
   const [deckLoading, setDeckLoading] = useState(true);
   // The directory sheet, opened from the trailing segment of the search bar.
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -266,11 +273,12 @@ export default function VideosScreen() {
   useEffect(() => {
     let alive = true;
     loadVideoPrefs().then((p) => alive && setAutoplay(p.autoplay));
-    // The deck is chosen per mount, never per render, so scrolling or opening the player cannot change it.
-    void openDeck()
-      .then((d) => {
+    // The shelves are chosen per mount, never per render, so scrolling or opening the player cannot
+    // change them.
+    void openDecks()
+      .then((found) => {
         if (!alive) return;
-        setDeck(d);
+        setDecks(found);
         setDeckLoading(false);
       })
       .catch(() => alive && setDeckLoading(false));
@@ -287,17 +295,13 @@ export default function VideosScreen() {
     };
   }, []);
 
-  /** ⟳ picks a different shelf; a pull-to-refresh refetches the same one. */
-  async function shuffleDeck() {
-    setDeckLoading(true);
-    try {
-      const next = deck ? await openDeck([deck.id]) : await openDeck();
-      setDeck(next);
-    } catch {
-      setDeck(null);
-    } finally {
-      setDeckLoading(false);
-    }
+  /** ⟳ on one shelf: a different list of the same kind in its place, without touching the other. */
+  async function shuffle(kind: 'show' | 'film') {
+    const current = decks.find((d) => deckKind(d) === kind);
+    if (!current) return;
+    const next = await shuffleShelf(kind, current.id);
+    if (!next) return;
+    setDecks((prev) => prev.map((d) => (d.id === current.id ? next : d)));
   }
 
   useEffect(() => {
@@ -880,31 +884,41 @@ export default function VideosScreen() {
         </View>
       );
     }
-    if (!deck) {
+    if (decks.length === 0) {
       return (
         <Text style={{ color: vt.muted, textAlign: 'center', padding: 32 }}>
-          Couldn&apos;t load this list — tap ⟳ for another.
+          Couldn&apos;t load anything right now — pull down to try again.
         </Text>
       );
     }
+    // Two shelves, one per kind: twenty shows, then twenty films. Each carries its own ⟳ so one can be
+    // changed without disturbing the other.
     return (
-      <View style={{ paddingHorizontal: 18 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-          <Text style={[styles.label, { color: vt.muted, flex: 1 }]} numberOfLines={1}>
-            {(deck.label + ' · ' + deck.source).toUpperCase()}
-          </Text>
-          <Pressable onPress={() => void shuffleDeck()} hitSlop={10} accessibilityLabel="Show another list">
-            <Text style={{ color: vt.muted, fontSize: 20 }}>⟳</Text>
-          </Pressable>
-        </View>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>
-          {deck.items.map(deckCard)}
-        </View>
-        {deck.stale ? (
-          <Text style={{ color: vt.muted, fontSize: 12, textAlign: 'center', marginBottom: 8 }}>
-            Showing an older list.
-          </Text>
-        ) : null}
+      <View>
+        {decks.map((shelf) => (
+          <View key={shelf.id} style={{ paddingHorizontal: 18, marginBottom: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+              <Text style={[styles.label, { color: vt.muted, flex: 1, paddingHorizontal: 0 }]} numberOfLines={1}>
+                {(shelf.label + ' · ' + shelf.source).toUpperCase()}
+              </Text>
+              <Pressable
+                onPress={() => void shuffle(deckKind(shelf))}
+                hitSlop={10}
+                accessibilityLabel="Show another list"
+              >
+                <Text style={{ color: vt.muted, fontSize: 20 }}>⟳</Text>
+              </Pressable>
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+              {shelf.items.map(deckCard)}
+            </View>
+            {shelf.stale ? (
+              <Text style={{ color: vt.muted, fontSize: 12, textAlign: 'center', marginBottom: 8 }}>
+                Showing an older list.
+              </Text>
+            ) : null}
+          </View>
+        ))}
       </View>
     );
   }

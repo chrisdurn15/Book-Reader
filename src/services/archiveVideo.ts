@@ -2,6 +2,14 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import { getRandomUserAgent } from '../constants/network';
 import { loadFmhyItem, searchFmhy, type VideoSource } from './videoSearch/fmhy';
+import {
+  movieBoxDetail,
+  movieBoxEpisodeUrl,
+  movieBoxResult,
+  parseMovieBoxId,
+  searchMovieBox,
+} from './videoSearch/moviebox';
+import { titleMatches } from './videoSearch/fmhyScrapeScripts';
 import { loadCommonsItem, searchCommons } from './videoSearch/commonswiki';
 
 export type VideoKind = 'movies' | 'tv';
@@ -125,6 +133,21 @@ export async function searchVideos(
   // Shows, films, or whatever the sources have.
   want: Want = 'any'
 ): Promise<{ results: VideoResult[]; total: number; info: string; mode: SearchMode }> {
+  if (source === 'moviebox') {
+    // One POST to the catalogue behind every frontside: keyless, no browser, and every hit carries a
+    // poster, a description, a year, a rating and whether it is a film or a show.
+    const hits = await searchMovieBox(query);
+    const wanted = hits.filter((h) => (want === 'show' ? h.kind === 'show' : want === 'movie' ? h.kind === 'movie' : true));
+    const results = wanted.filter((h) => titleMatches(h.title, query)).map(movieBoxResult);
+    onPartial?.(results.slice());
+    return {
+      total: results.length,
+      results,
+      info:
+        'Searched "' + query.trim() + '" in the catalogue: ' + results.length + ' of ' + hits.length + ' hit(s) match.',
+      mode: 'title',
+    };
+  }
   if (source === 'fmhy') {
     const r = await searchFmhy(query, PAGE_SIZE, undefined, onPartial, want);
     return {
@@ -252,6 +275,40 @@ export function streamUrl(itemId: string, file: string): string {
 }
 
 export async function loadVideoItem(id: string, source: VideoSource = 'archive'): Promise<VideoItem> {
+  // The catalogue's own items: the id carries its subject and detail path, and the detail call lists
+  // every season with its episode count, so the show screen is one request and no scraping.
+  if (id.startsWith('mb:')) {
+    const parts = parseMovieBoxId(id);
+    if (!parts) throw new Error('That catalogue id is not usable.');
+    const detail = await movieBoxDetail(parts.subjectId, parts.detailPath);
+    if (!detail) throw new Error('The catalogue has no seasons for this title.');
+    const episodes: Episode[] = [];
+    for (const season of detail.seasons) {
+      for (let n = 1; n <= season.episodes; n++) {
+        episodes.push({
+          key: 'mb:' + parts.subjectId + ':' + season.season + ':' + n,
+          itemId: id,
+          file: 'S' + season.season + ' E' + n,
+          title: 'Episode ' + n,
+          season: season.season,
+          episode: n,
+          url: movieBoxEpisodeUrl(parts.subjectId, parts.detailPath, season.season, n),
+          size: null,
+          seconds: null,
+          needsStream: true,
+        });
+      }
+    }
+    return {
+      id,
+      title: detail.title || id,
+      year: '',
+      description: detail.description,
+      publicDomain: false,
+      thumb: detail.poster,
+      episodes,
+    };
+  }
   if (source === 'fmhy') {
     const m = await loadFmhyItem(id);
     if (m.item.episodes.length === 0) throw new Error('This video has no playable URLs on frontsideo.');

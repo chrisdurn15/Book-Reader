@@ -63,6 +63,7 @@ import {
   profileFor,
 } from './fmhySources';
 import { resolveByApi } from './resolvers';
+import { isMovieBoxUrl, movieBoxPlay, parseMovieBoxUrl } from './moviebox';
 
 // How many frontsides to try on the device. Each one costs a page load plus render wait, so this is
 // deliberately short: the remote extractor (when configured) walks the whole list instead.
@@ -1147,6 +1148,27 @@ export async function resolveFmhyStream(pageUrl: string): Promise<ResolvedStream
   if (cached) {
     log('reusing captured stream ' + cached.url);
     return cached;
+  }
+  // A catalogue episode: its own API answers with a stream and the duration that proves it is the
+  // episode, so nothing is captured and nothing is guessed.
+  if (isMovieBoxUrl(pageUrl)) {
+    const parts = parseMovieBoxUrl(pageUrl);
+    if (parts) {
+      const stream = await movieBoxPlay(parts.subjectId, parts.detailPath, parts.season, parts.episode).catch(() => null);
+      if (stream) {
+        const out: ResolvedStream = { url: stream.url, headers: { Referer: 'https://movieboxhd.net/' } };
+        log(
+          'catalogue stream for S' +
+            parts.season +
+            ' E' +
+            parts.episode +
+            (stream.durationSeconds ? ' (' + Math.round(stream.durationSeconds / 60) + ' min)' : ''),
+        );
+        resolvedStreams.set(pageUrl, out);
+        return out;
+      }
+      log('the catalogue listed no stream for that episode');
+    }
   }
   // The providers that speak the catalogue itself need only the id and the episode: two plain requests,
   // no browser, and — the part that matters on the phone — no second fetch of the media. The CDN counts

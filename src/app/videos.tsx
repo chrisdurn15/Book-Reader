@@ -59,9 +59,11 @@ const WANTS: { key: Want; label: string }[] = [
   { key: 'movie', label: 'Films' },
 ];
 const SOURCES: { key: VideoSource; label: string }[] = [
+  // The catalogue behind every frontside: keyless, no browser, cards with pictures and every season.
+  { key: 'moviebox', label: 'Catalogue' },
+  { key: 'fmhy', label: 'Frontsideo' },
   { key: 'archive', label: 'Internet Archive' },
   { key: 'commons', label: 'Commons' },
-  { key: 'fmhy', label: 'Frontsideo' },
 ];
 type Row = { type: 'season'; season: number | null; eps: Episode[] } | { type: 'ep'; ep: Episode };
 // Search results, grouped by the site that listed them.
@@ -132,7 +134,9 @@ export default function VideosScreen() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [mode, setMode] = useState<SearchMode>("title");
-  const [source, setSource] = useState<VideoSource>('fmhy');
+  // The catalogue is the default because it answers with no browser and no key: cards with pictures and
+  // the whole season list. Frontsideo stays for the cases it cannot cover.
+  const [source, setSource] = useState<VideoSource>('moviebox');
   // Shows, films, or whatever the sources have.
   const [want, setWant] = useState<Want>('any');
   const [loading, setLoading] = useState(false);

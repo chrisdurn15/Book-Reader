@@ -20,7 +20,10 @@ import {
   READ_PAGE_STATE_JS,
   RETRY_PLAYER_JS,
   PROVIDER_TEMPLATES,
+  READ_SITE_FINGERPRINT_JS,
   applyEpisodeTemplate,
+  candidateFamily,
+  preferCandidateFamily,
   classifyProvider,
   detailUrl,
   episodeLabel,
@@ -40,7 +43,7 @@ import {
   type FrontsideDetail,
   type FrontsideEpisode,
 } from './fmhyScrapeScripts';
-import { getFrontsides, getSiteKnowledge, noteSiteOutcome, orderForRetry } from './fmhySources';
+import { getFrontsides, getSiteKnowledge, noteSiteOutcome, noteSiteSearch, orderForRetry, profileFor } from './fmhySources';
 
 // How many frontsides to try on the device. Each one costs a page load plus render wait, so this is
 // deliberately short: the remote extractor (when configured) walks the whole list instead.
@@ -615,6 +618,15 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
   };
 }
 
+/** The shape of the page in front of us, in the terms that decide how to search it. */
+async function siteFingerprint(): Promise<string> {
+  const fp = await bridge
+    .evalInPage<{ framework: string; box: boolean; cards: boolean }>(READ_SITE_FINGERPRINT_JS, 4000)
+    .catch(() => null);
+  if (!fp) return '';
+  return [fp.framework || '?', fp.box ? 'box' : 'nobox', fp.cards ? 'cards' : 'nocards'].join('+');
+}
+
 async function passChallengeIfNeeded(): Promise<void> {
   let state: { widget: boolean; filled: boolean } | null = null;
   try {
@@ -661,31 +673,75 @@ export async function searchFmhyOnDevice(
       const siteDeadline = Math.min(deadline, Date.now() + 22000);
       const left = () => Math.max(2000, siteDeadline - Date.now());
 
-      // 1) Always drive the site's own search box first. Most of these SPAs ignore ?q= and only run
-      //    a search when the input is used, which is why URL-only searching found nothing.
+      // What this site is, and how it (or a site it looks like) was searchable before. Typing in the
+      // box is the default because these SPAs usually ignore ?q=; a learned URL route is tried first
+      // when that is what worked for this shape of site.
       let cards: FrontsideCard[] = [];
+      let fingerprint = '';
+      let typed = false;
+      let learnedFamily = '';
       try {
         await bridge.load(`https://${fs.domain}/`);
         // Best effort: a page that never settles may still have a usable search box.
         await waitForRender(8000);
         await passChallengeIfNeeded();
-        let typed = await bridge.evalInPage<boolean>(typeSearchExpression(q), 4000);
-        if (!typed) {
-          // Search box hidden behind a magnifier button: open it and try once more.
-          try {
-            await bridge.evalInPage<boolean>(OPEN_SEARCH_JS, 3000);
-          } catch {
-            // No search affordance on this page.
-          }
-          await sleep(900);
-          typed = await bridge.evalInPage<boolean>(typeSearchExpression(q), 4000);
+        fingerprint = await siteFingerprint();
+        const known = await profileFor(fs.domain, fingerprint);
+        if (known.from && known.from !== fs.domain) {
+          log('this looks like ' + known.from + ' (' + fingerprint + ')');
         }
-        if (typed) {
+
+        const typedCards = async (): Promise<FrontsideCard[]> => {
+          typed = await bridge.evalInPage<boolean>(typeSearchExpression(q), 4000);
+          if (!typed) {
+            // Search box hidden behind a magnifier button: open it and try once more.
+            try {
+              await bridge.evalInPage<boolean>(OPEN_SEARCH_JS, 3000);
+            } catch {
+              // No search affordance on this page.
+            }
+            await sleep(900);
+            typed = await bridge.evalInPage<boolean>(typeSearchExpression(q), 4000);
+          }
+          if (!typed) return [];
           const hits = await readCards(q, Math.min(15000, left()));
           tried.push(fs.name + ': typed, ' + hits.length + ' match');
-          if (hits.length > 0) cards = hits;
-        } else {
-          tried.push(fs.name + ': no search box');
+          return hits;
+        };
+
+        // URL routes first, in the family that worked before, when that is what this shape needs.
+        if (known.search?.strategy === 'url') {
+          for (const url of preferCandidateFamily(searchCandidates(fs, q), known.search.family)) {
+            if (signal?.aborted || Date.now() > siteDeadline) break;
+            try {
+              await bridge.load(url);
+              if (!(await waitForRender(Math.min(10000, left())))) continue;
+              await passChallengeIfNeeded();
+              const hits = await readCards(q, Math.min(8000, left()));
+              tried.push(fs.name + ' url: ' + hits.length + ' match');
+              if (hits.length > 0) {
+                cards = hits;
+                learnedFamily = candidateFamily(url);
+                break;
+              }
+            } catch (e) {
+              tried.push(fs.name + ': ' + messageOf(e));
+            }
+          }
+          if (cards.length > 0) {
+            // Re-opening the home page for the typing pass is wasted work when this already answered.
+            await bridge.load(`https://${fs.domain}/`);
+            await waitForRender(6000);
+          }
+        }
+
+        if (cards.length === 0 && (known.search?.strategy ?? 'typed') === 'typed') {
+          cards = await typedCards();
+          if (cards.length > 0) {
+            void noteSiteSearch(fs.domain, { fingerprint, search: { strategy: 'typed' } }).catch(() => {});
+          } else if (!typed) {
+            tried.push(fs.name + ': no search box');
+          }
         }
       } catch (e) {
         tried.push(fs.name + ': ' + messageOf(e));
@@ -693,7 +749,7 @@ export async function searchFmhyOnDevice(
 
       // 2) Fall back to the URL patterns when typing the box was not enough.
       if (cards.length === 0) {
-        for (const url of searchCandidates(fs, q)) {
+        for (const url of preferCandidateFamily(searchCandidates(fs, q), undefined)) {
           if (signal?.aborted || Date.now() > siteDeadline) break;
           try {
             await bridge.load(url);
@@ -703,12 +759,20 @@ export async function searchFmhyOnDevice(
             tried.push(fs.name + ' url: ' + hits.length + ' match');
             if (hits.length > 0) {
               cards = hits;
+              learnedFamily = candidateFamily(url);
               break;
             }
           } catch (e) {
             tried.push(fs.name + ': ' + messageOf(e));
           }
         }
+      }
+      // Remember the route that answered, so this site — or the next domain built like it — starts
+      // there. Only a URL route that worked is worth recording: "typed" is the default anyway.
+      if (learnedFamily) {
+        void noteSiteSearch(fs.domain, { fingerprint, search: { strategy: 'url', family: learnedFamily } }).catch(
+          () => {},
+        );
       }
       for (const card of cards) {
         if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;

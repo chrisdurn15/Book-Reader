@@ -158,6 +158,26 @@ then the video plays in `expo-video`. The in-app WebView overlay is only a fallb
   list is 246 hosts, and walking it made a search slow enough to be useless on the phone; the sites that
   played were in that section, and the players under them are reached through `PROVIDER_TEMPLATES`
   regardless. Widen the one array if breadth ever matters more than speed.
+- **Search is learned per site, and inherited by shape.** A search does two things worth keeping: how
+  the site answered (its own search box, or which URL-route family from `searchCandidates()`), and what
+  shape it is — `READ_SITE_FINGERPRINT_JS` returns framework + box + anchors, and `siteFingerprint()`
+  folds that into a key like `vite+box+cards`. Both go into `fmhy-site-records.json` via
+  `noteSiteSearch()`. `profileFor(domain, fingerprint)` then answers for a *renamed or mirrored* domain
+  by finding another site with the same fingerprint, which is the point: these sites are renamed
+  constantly and the recipe should not be code. `preferCandidateFamily()` moves the route that worked to
+  the front. Measured over the multi-server section: typing into the site's own box is what works almost
+  everywhere (lookmovie*, watchseries.bar, tvids, hydrahd, arc018, …), so URL-route learning is for the
+  minority that ignore `?q=`; the fingerprints are coarse (`vite+box` covers many sites), so
+  `fmhy-extractor/mine/learn_profiles.py` records richer per-site detail (episode shapes, player hosts)
+  for choosing seeds by hand.
+- **Two multi-server sites list the whole show**: `hydrahd.com`/`hydrahd.app` return **74 episodes** at
+  `/watchseries/<slug>/season/<s>/episode/<e>`, and `arc018.stream` returns 72. Their players are the
+  open problem (hydrahd's container does not exist until it mounts; the page says "switch server using
+  options below"), which is why they are not seeds yet — an unplayable source is the thing the user
+  rejected arrowtv for.
+- **The multi-server list is ~106 hosts / 55 domains**, and about a third are dead, parked or
+  Cloudflare-walled. `fmhy-extractor/mine/learn_profiles.py` is how to re-measure it after the list
+  changes.
 - **`[fmhy] stream refused; reading it again once`** is the 429 retry. `bcdn4.hakunaymatata.com` (and
   this CDN family) counts requests, so the app's player can be throttled by the capture that preceded
   it. The fresh read produces a new `sign`/`t`, which is why a second attempt usually plays. If a

@@ -34,6 +34,10 @@ export type SiteRecord = {
   ok: number;
   bad: number;
   at: number;
+  // What shape of site this is (framework + whether it has a search box), and how its search works.
+  // Recorded so a renamed mirror with the same shape inherits the recipe instead of it being code.
+  fingerprint?: string;
+  search?: { strategy: 'typed' | 'url'; family?: string };
 };
 export type SiteKnowledge = { templates: Record<string, string>; stats: Record<string, SiteRecord> };
 
@@ -91,6 +95,50 @@ export async function noteSiteOutcome(domain: string, ok: boolean, template?: st
     await FileSystem.writeAsStringAsync(recordsFile, JSON.stringify(records));
   } catch {
     // A learning hint is an optimisation; memory still holds it for this session.
+  }
+}
+
+/**
+ * How to search a site: its own recorded recipe, or the recipe of a *different* site with the same
+ * fingerprint. That second part is the point — these sites are renamed and mirrored constantly, and a
+ * new domain built on the same framework, with the same kind of search box, is the same problem.
+ */
+export async function profileFor(
+  domain: string,
+  fingerprint?: string,
+): Promise<{ search?: SiteRecord['search']; from?: string }> {
+  const records = await readRecords();
+  const own = records[domain];
+  if (own?.search) return { search: own.search, from: domain };
+  if (fingerprint) {
+    for (const [other, rec] of Object.entries(records)) {
+      if (other !== domain && rec?.search && rec.fingerprint === fingerprint) {
+        return { search: rec.search, from: other };
+      }
+    }
+  }
+  return {};
+}
+
+/** Records what was learned about a site's search, keeping anything already known. */
+export async function noteSiteSearch(
+  domain: string,
+  patch: { fingerprint?: string; search?: SiteRecord['search'] },
+): Promise<void> {
+  if (!domain) return;
+  const records = { ...(await readRecords()) };
+  const prev = records[domain] ?? { ok: 0, bad: 0, at: 0 };
+  records[domain] = {
+    ...prev,
+    fingerprint: patch.fingerprint ?? prev.fingerprint,
+    search: patch.search ?? prev.search,
+    at: prev.at || Date.now(),
+  };
+  memoryRecords = records;
+  try {
+    await FileSystem.writeAsStringAsync(recordsFile, JSON.stringify(records));
+  } catch {
+    // Learning is an optimisation; memory still holds it for this session.
   }
 }
 

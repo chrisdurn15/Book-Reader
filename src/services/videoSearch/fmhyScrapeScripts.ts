@@ -280,6 +280,29 @@ export function showUrlsForId(fs: Frontside, id: string): string[] {
   return [`https://${fs.domain}/tv/${id}`, `https://${fs.domain}/series/${id}`];
 }
 
+// Which search-route family a URL belongs to. A site's search route is worth remembering, but the
+// query inside it is not: storing the family means a learned recipe still applies to another word, and
+// it survives a mirror changing its domain.
+export function candidateFamily(url: string): string {
+  const u = String(url ?? '').toLowerCase();
+  if (/\/search\/movie\//.test(u)) return 'search-movie';
+  if (/\/search\/\?q=/.test(u)) return 'search-q-slash';
+  if (/\/search\?q=/.test(u)) return 'search-q';
+  if (/\/browse\//.test(u)) return 'browse';
+  if (/\/\?q=/.test(u)) return 'home-q';
+  if (/\/search\//.test(u)) return 'search-path';
+  return 'other';
+}
+
+// Reorders a site's search candidates so the family that worked for it (or for a site it looks like)
+// is tried first, and everything else keeps the default order.
+export function preferCandidateFamily(urls: string[], family: string | undefined): string[] {
+  if (!family) return urls;
+  const first = urls.filter((u) => candidateFamily(u) === family);
+  if (first.length === 0) return urls;
+  return [...first, ...urls.filter((u) => candidateFamily(u) !== family)];
+}
+
 // Search URLs differ per frontside and have changed over time, so try the configured pattern first
 // and then the common alternatives before deciding the site has no results for the query.
 export function searchCandidates(fs: Frontside, query: string): string[] {
@@ -414,6 +437,25 @@ export const READ_CARDS_JS = `() => {
     });
   }
   return cards.slice(0, 24);
+}`;
+
+// What kind of site this is, in the terms that decide how to search it: the framework it is built on,
+// whether it has a search box, and whether its results are anchors. Recorded per site so a renamed or
+// mirrored domain with the same shape inherits the recipe that worked instead of being new code.
+export const READ_SITE_FINGERPRINT_JS = `() => {
+  const has = (sel) => { try { return !!document.querySelector(sel); } catch (e) { return false; } };
+  const scripts = Array.from(document.querySelectorAll('script'));
+  const inline = (needle) => scripts.some((s) => (s.textContent || '').indexOf(needle) >= 0);
+  const generator = (document.querySelector('meta[name="generator"]') || {}).content || '';
+  const framework = has('script#__NEXT_DATA__') || inline('self.__next_f') ? 'next'
+    : has('script#__NUXT_DATA__') ? 'nuxt'
+    : /vitepress/i.test(generator) ? 'vitepress'
+    : scripts.some((s) => /\\/assets\\/.*\\.js/i.test(s.getAttribute('src') || '')) ? 'vite'
+    : 'plain';
+  const box = has('input[type="search"], input[name="q"], input[name="s"], input[placeholder*="earch"]');
+  const cardLike = document.querySelectorAll('[data-media-card="true"]').length;
+  const anchors = document.querySelectorAll('a[href]').length;
+  return { framework, box, cards: cardLike > 0 || anchors > 40 };
 }`;
 
 // Some sites hide the search input behind a magnifier button; click it before trying to type.

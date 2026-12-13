@@ -9,6 +9,8 @@
 // popular this month", which is the closest true statement available. Only the whole-catalogue shelves can
 // use `/trending`, where the word means what it says.
 
+import { listWatchProviders, providerIdFor } from './videoSearch/services';
+
 export type DeckItem = {
   // Prefixed so a tap reuses the existing item path: `tmdb:<id>:<kind>` or a live channel id.
   id: string;
@@ -130,18 +132,37 @@ const SERVICE_DECKS: DeckDef[] = [
   { id: 'tmdb-on-apple', subject: 'on Apple TV+', source: 'TMDB', kind: 'show', ttlMs: 30 * 60 * 1000, fetch: null as never },
 ];
 
-// Provider ids from TMDB's own list (TITLE-CARDS.md §3a). Ids are data, not magic numbers: a retired one
-// returns an empty shelf, which is the same signal SOURCE-ROTATION.md uses for a retired mirror.
-const SERVICE_PROVIDERS: Record<string, number> = {
-  'tmdb-on-netflix': 8,
-  'tmdb-on-prime': 9,
-  'tmdb-on-disney': 337,
-  'tmdb-on-apple': 350,
+/**
+ * The names as TMDB spells them, plus the id to fall back on. TITLE-CARDS-SERVICES.md §1: ask for the ids, do
+ * not remember them — a tier rename or a retired provider is invisible otherwise. The fallback only covers the
+ * lookup failing, and a retired id shows up as an empty shelf rather than a crash.
+ */
+const SERVICE_NAMES: Record<string, { name: string; fallback: number }> = {
+  'tmdb-on-netflix': { name: 'Netflix', fallback: 8 },
+  'tmdb-on-prime': { name: 'Amazon Prime Video', fallback: 9 },
+  'tmdb-on-disney': { name: 'Disney Plus', fallback: 337 },
+  'tmdb-on-apple': { name: 'Apple TV', fallback: 350 },
 };
 
+// Resolved once per launch, from the cached provider list.
+let resolvedProviders: Record<string, number> | null = null;
+
+async function serviceIds(): Promise<Record<string, number>> {
+  if (resolvedProviders) return resolvedProviders;
+  const providers = await listWatchProviders(WATCH_REGION).catch(() => []);
+  const out: Record<string, number> = {};
+  for (const [shelfId, spec] of Object.entries(SERVICE_NAMES)) {
+    const found = providers.length ? providerIdFor(providers, spec.name) : null;
+    out[shelfId] = found ?? spec.fallback;
+  }
+  resolvedProviders = out;
+  return out;
+}
+
 for (const def of SERVICE_DECKS) {
-  const provider = SERVICE_PROVIDERS[def.id];
-  def.fetch = (mode, page) => {
+  const shelfId = def.id;
+  def.fetch = async (mode, page) => {
+    const provider = (await serviceIds())[shelfId];
     const base =
       'discover/' + (def.kind === 'show' ? 'tv' : 'movie') + '?with_watch_providers=' + provider + '&watch_region=' + WATCH_REGION;
     // No per-provider trending exists on TMDB, so "trending" here is popularity inside a recent window.

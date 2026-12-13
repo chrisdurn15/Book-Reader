@@ -843,31 +843,66 @@ export default function VideosScreen() {
     }
   }
 
-  function downloadControl(ep: Episode) {
-    // A player page is HTML, not a file — but a catalogue episode can still be downloaded, because a
-    // provider will hand over the file the player would have streamed. So the button is real for those.
-    if (!isDirectMediaUrl(ep.url) && !ep.needsStream) {
-      return smallButton('▶ Play', () => playEpisode(ep), !(nowPlaying?.key === ep.key));
+  /** The round play control on an episode row: the row's primary action, sized to be hit. */
+  function playControl(ep: Episode) {
+    const playing = nowPlaying?.key === ep.key;
+    return (
+      <Pressable
+        onPress={() => playEpisode(ep)}
+        hitSlop={6}
+        accessibilityRole="button"
+        accessibilityLabel={(playing ? 'Playing ' : 'Play ') + (ep.title || 'this episode')}
+        style={[styles.playBtn, { backgroundColor: playing ? vt.accent : vt.surfaceAlt, borderColor: vt.hairline }]}
+      >
+        <Text style={{ color: playing ? vt.accentInk : vt.text, fontSize: 13, fontWeight: '800' }}>
+          {playing ? '❚❚' : '▶'}
+        </Text>
+      </Pressable>
+    );
+  }
+
+  /**
+   * The download symbol beside it. A player page is HTML, not a file — but a catalogue episode can still be
+   * downloaded, because a provider will hand over the file the player would have streamed, so the symbol is
+   * real for those too and resolves first.
+   */
+  function downloadIcon(ep: Episode) {
+    if (savedByKey.has(ep.key)) {
+      return (
+        <View style={styles.iconBtn}>
+          <Text style={{ color: vt.success, fontSize: 15, fontWeight: '800' }}>✓</Text>
+        </View>
+      );
     }
-    if (savedByKey.has(ep.key)) return <Text style={{ color: vt.muted, fontSize: 13, fontWeight: '700' }}>Saved</Text>;
     const st = dl[ep.key];
-    if (st && st.error) return smallButton('Retry', () => void downloadEpisode(ep));
+    if (st && st.error) {
+      return (
+        <Pressable onPress={() => void downloadEpisode(ep)} hitSlop={6} style={styles.iconBtn} accessibilityLabel="Retry download">
+          <Text style={{ color: vt.danger, fontSize: 15, fontWeight: '800' }}>↻</Text>
+        </Pressable>
+      );
+    }
     if (st && st.pct < 100) {
       return (
-        <Pressable onPress={() => void cancelDownload(ep.key)} hitSlop={6}>
-          <Text style={{ color: vt.muted, fontSize: 13, fontWeight: '700' }}>{st.queued ? 'Queued ✕' : st.pct + '% ✕'}</Text>
+        <Pressable onPress={() => void cancelDownload(ep.key)} hitSlop={6} style={styles.iconBtn} accessibilityLabel="Cancel download">
+          <Text style={{ color: vt.accent, fontSize: 11, fontWeight: '800' }}>
+            {st.queued ? '•••' : st.pct + '%'}
+          </Text>
         </Pressable>
       );
     }
     if (preparing === ep.key) {
       return (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <View style={styles.iconBtn}>
           <ActivityIndicator size="small" color={vt.muted} />
-          <Text style={{ color: vt.muted, fontSize: 13 }}>Preparing…</Text>
         </View>
       );
     }
-    return smallButton('Download', () => void downloadEpisode(ep));
+    return (
+      <Pressable onPress={() => void downloadEpisode(ep)} hitSlop={6} style={styles.iconBtn} accessibilityLabel="Download">
+        <Text style={{ color: vt.muted, fontSize: 16, fontWeight: '700' }}>⤓</Text>
+      </Pressable>
+    );
   }
 
   // ---------- player ----------
@@ -1171,7 +1206,17 @@ export default function VideosScreen() {
           <View style={{ flex: 1 }}>
             <Text style={[styles.itemTitle, { color: vt.text }]}>{it.title}</Text>
             <Text style={{ color: vt.muted, marginTop: 4 }}>
-              {[it.year, it.publicDomain ? 'Public domain' : '', single ? formatDuration(single.seconds) : it.episodes.length + ' videos']
+              {[
+                it.year,
+                it.publicDomain ? 'Public domain' : '',
+                // A show lists episodes; a film is one thing. Rows without a season number are files, and
+                // calling those episodes would be wrong the other way round.
+                single
+                  ? formatDuration(single.seconds)
+                  : it.episodes.length +
+                    ' ' +
+                    (it.episodes.some((e) => e.season != null || e.episode != null) ? 'episodes' : 'videos'),
+              ]
                 .filter(Boolean)
                 .join(' · ')}
             </Text>
@@ -1188,7 +1233,7 @@ export default function VideosScreen() {
           {single ? (
             <>
               {smallButton('Play', () => playEpisode(single), true)}
-              {isDirectMediaUrl(single.url) ? downloadControl(single) : null}
+              {isDirectMediaUrl(single.url) ? downloadIcon(single) : null}
               {!!single.size && <Text style={{ color: vt.muted, alignSelf: 'center' }}>{formatSize(single.size)}</Text>}
             </>
           ) : direct.length > 0 ? (
@@ -1222,10 +1267,22 @@ export default function VideosScreen() {
       const label = row.season == null ? 'Other videos' : 'Season ' + row.season;
       return (
         <View style={[styles.seasonRow, { borderColor: vt.hairline }]}>
-          <Text style={{ color: vt.text, fontWeight: '700', fontSize: 16, flex: 1 }}>{label}</Text>
-          {row.eps.some((e) => isDirectMediaUrl(e.url))
-            ? smallButton('Download season' + (bytes ? ' (' + formatSize(bytes) + ')' : ''), () => confirmDownload(row.eps, 'Download ' + label))
-            : null}
+          <Text style={{ color: vt.text, fontWeight: '700', fontSize: 16 }}>{label}</Text>
+          {row.eps.some((e) => isDirectMediaUrl(e.url)) ? (
+            <Pressable
+              onPress={() => confirmDownload(row.eps, 'Download ' + label)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={'Download ' + label + (bytes ? ', ' + formatSize(bytes) : '')}
+              style={[styles.seasonDownload, { backgroundColor: vt.surface, borderColor: vt.hairline }]}
+            >
+              <Text style={{ color: vt.muted, fontSize: 12, fontWeight: '700' }}>⤓</Text>
+              <Text style={{ color: vt.text, fontSize: 12, fontWeight: '700', marginLeft: 5 }}>
+                {(bytes ? formatSize(bytes) : 'Season')}
+              </Text>
+            </Pressable>
+          ) : null}
+          <View style={{ flex: 1 }} />
         </View>
       );
     }
@@ -1278,7 +1335,10 @@ export default function VideosScreen() {
             </View>
           )}
         </View>
-        {downloadControl(ep)}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+          {playControl(ep)}
+          {downloadIcon(ep)}
+        </View>
       </Pressable>
     );
   }
@@ -1562,6 +1622,9 @@ const styles = StyleSheet.create({
   // Progress: on the artwork of a resume card, and under the text of a started episode row.
   resumeTrack: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 3, backgroundColor: 'rgba(255,255,255,0.22)' },
   resumeFill: { height: 3, backgroundColor: '#E8A33D' },
+  playBtn: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  iconBtn: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
+  seasonDownload: { flexDirection: 'row', alignItems: 'center', paddingVertical: 5, paddingHorizontal: 10, borderRadius: 999, borderWidth: 1, marginLeft: 10 },
   rowTrack: { height: 3, borderRadius: 2, marginTop: 7, overflow: 'hidden' },
   rowFill: { height: 3, borderRadius: 2 },
   // The mode switch: big enough to hit, and labelled so it never reads as a refresh.

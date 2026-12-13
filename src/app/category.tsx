@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { HomeButton } from '../components/HomeButton';
+import { BackButton } from '../components/HomeButton';
 import { RADIUS, SPACE, videoTheme } from '../constants/videoTheme';
 import { MODE_LABEL, cycleShelf, deckPage, shelfTitle, type DeckItem, type DeckMode } from '../services/decks';
 
@@ -93,7 +93,7 @@ export default function CategoryScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: vt.bg, paddingTop: insets.top }}>
       <View style={styles.header}>
-        <HomeButton color={vt.text} />
+        <BackButton color={vt.text} />
         <Text numberOfLines={1} style={{ flex: 1, color: vt.text, fontSize: 17, fontWeight: '700', marginLeft: SPACE.md }}>
           {shelfTitle(shelf, mode)}
         </Text>

@@ -1,8 +1,8 @@
-// The way back to the home screen, in the same top-left corner on every page.
+// The top-left corner of a page: Home at the top of the app, Back one step in.
 //
-// One control, one meaning: it always goes Home, never "back to the previous thing" — that is what the
-// hardware gesture and the screen's own Back affordance are for. Keeping the two separate is why a person
-// can trust this corner without reading it.
+// The two are deliberately different controls. Home always goes to the main screen; Back always returns to the
+// page you came from. A screen showing only Home makes a person lose their place and walk the whole way round
+// again, which is what this exists to prevent.
 
 import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text } from 'react-native';
@@ -17,6 +17,27 @@ export function HomeButton({ color, onPress }: { color: string; onPress?: () => 
       style={styles.button}
     >
       <Text style={{ color, fontSize: 20, lineHeight: 24 }}>⌂</Text>
+    </Pressable>
+  );
+}
+
+/**
+ * Back, for every page that is not the main Movies & TV screen.
+ *
+ * The distinction is the point: home is where you go from the top of the app, back is where you go from one
+ * step in. A screen that offers only home forces a person to lose their place and navigate the whole way
+ * round again.
+ */
+export function BackButton({ color, onPress }: { color: string; onPress?: () => void }) {
+  return (
+    <Pressable
+      onPress={onPress ?? (() => router.back())}
+      hitSlop={12}
+      accessibilityRole="button"
+      accessibilityLabel="Back"
+      style={styles.button}
+    >
+      <Text style={{ color, fontSize: 22, lineHeight: 24 }}>‹</Text>
     </Pressable>
   );
 }

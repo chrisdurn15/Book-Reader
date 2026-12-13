@@ -1,8 +1,26 @@
 # The app's own watch party: invites, rooms, and why it beats SharePlay here
 
 Decision recorded: **no SharePlay.** The party is a first-class feature of this app, built on the transport
-measured in `WATCH-PARTY.md` (anonymous MQTT over `wss://`) and on drift correction we own. Nothing
-implemented yet — this is the design to build.
+measured in `WATCH-PARTY.md` (anonymous MQTT over `wss://`) and on drift correction we own.
+
+> **Status: P0 built, P1+ not.** Two files, both small, and one of them holds the tests.
+>
+> `src/services/party/sync.ts` is §4.1 and §4.2 as pure functions with no imports: room-code creation and
+> normalising, the invitation and its share message, `parseInvite` for both a URL and a route's params, NTP clock
+> offset from ping/pong, `targetPosition`, and `driftAction` — nothing under 300 ms, a 0.98/1.02 rate nudge for
+> 0.3–1.5 s, a seek only past 1.5 s because a seek lands on a keyframe and is measured in seconds. Also the 2 h
+> cap, the 18 s presence timeout and the one-shot extend. **25 assertions run under plain node**, one of which
+> confirms the design's own prediction: with one-way delays of 51 and 53 ms and identical clocks the offset
+> estimate is **−1 ms**, half the path asymmetry.
+>
+> `src/app/party/[code].tsx` is the landing route — it parses the link and hands item, episode and timestamp to
+> the videos screen, which does the rest with machinery it already had. "Watch together" in the player shares a
+> code and a link through the system sheet.
+>
+> **Honestly not built: the room.** No broker, no roster, no shared control, no `seq` — so the guest lands at the
+> right moment once and then watches alone. That is P0's scope exactly, and the transport in §8 (MQTT over React
+> Native's WebSocket) is the piece §11.1 flags as unverified on a device, so it needs a phone before it needs
+> more code.
 
 ---
 

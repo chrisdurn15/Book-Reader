@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Image, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useEventListener } from 'expo';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -10,6 +10,7 @@ import { HomeButton } from '../components/HomeButton';
 import { avoidStreamHost, forgetStream, resolveDownloadStream, resolveStream, type ResolvedStream } from '../services/videoSearch/playback';
 import { isPlaylist, noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
 import { MODE_LABEL, cycleShelf, openDecks, type Deck, type DeckItem } from '../services/decks';
+import { createSecret, shareMessage } from '../services/party/sync';
 import {
   continueWatching,
   flushProgress,
@@ -130,8 +131,11 @@ function shortDate(value: string | undefined): string {
 export default function VideosScreen() {
   // A card tapped on the category screen arrives as `open=<item id>`: this screen owns the item path and
   // the player, so the second route hands the id over instead of reimplementing them.
-  const routeParams = useLocalSearchParams<{ open?: string }>();
+  const routeParams = useLocalSearchParams<{ open?: string; s?: string; e?: string; t?: string; play?: string }>();
   const openedFromRoute = useRef('');
+  // A party link asks for a specific episode and a specific moment; this parks both until the item arrives.
+  const pendingStart = useRef<{ season: number | null; episode: number | null; positionSec: number } | null>(null);
+  const startTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Everything that is actually video — the stage, the cards, the artwork — uses the Videos template,
   // because a beige field is a paper metaphor and it mutes a poster.
@@ -384,11 +388,47 @@ export default function VideosScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item]);
 
+  /**
+   * Arriving from a party link: the episode the sender was on, at the moment they were at.
+   *
+   * The countdown is deliberate (WATCH-PARTY-INVITES.md §3b.1): a film silently jumping to 12:04 is worse than a
+   * pause, so the start is announced and can be stopped. Stop is the existing control on the resolving row.
+   */
+  useEffect(() => {
+    const start = pendingStart.current;
+    if (!start || !item) return;
+    pendingStart.current = null;
+    const episode =
+      item.episodes.find((e) => e.season === start.season && e.episode === start.episode) ??
+      item.episodes[0];
+    if (!episode) return;
+    const at = Math.max(0, Math.round(start.positionSec));
+    const clock = at > 0 ? Math.floor(at / 60) + ':' + String(at % 60).padStart(2, '0') : '';
+    setResolving(clock ? 'Starting at ' + clock + ' — tap Stop to cancel' : 'Starting…');
+    if (startTimer.current) clearTimeout(startTimer.current);
+    startTimer.current = setTimeout(() => {
+      startTimer.current = null;
+      setResolving('');
+      pendingSeek.current = at > 10 ? at : null;
+      playEpisode(episode);
+    }, 3000);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item]);
+
   useEffect(() => {
     const wanted = typeof routeParams.open === 'string' ? routeParams.open : '';
     if (wanted && openedFromRoute.current !== wanted) {
       openedFromRoute.current = wanted;
       setTab('search');
+      const seconds = Number(routeParams.t ?? 0);
+      pendingStart.current =
+        routeParams.play === '1'
+          ? {
+              season: routeParams.s != null ? Number(routeParams.s) : null,
+              episode: routeParams.e != null ? Number(routeParams.e) : null,
+              positionSec: Number.isFinite(seconds) ? seconds : 0,
+            }
+          : null;
       void openItem(wanted);
     }
     // openItem closes over state that changes every render; re-running on it would reopen the item
@@ -685,6 +725,28 @@ export default function VideosScreen() {
     }
   }
 
+  /**
+   * "Watch together" (P0): a link, not a room.
+   *
+   * The invitation carries the item, the episode and the moment, so whoever opens it lands beside this one with
+   * nothing to search for and no account to make. Sharing goes through the system sheet — the message reaching
+   * someone is their business, not this app's.
+   */
+  function startParty() {
+    if (!item || !nowPlaying) return;
+    const invite = {
+      code: createSecret(),
+      itemId: item.id,
+      season: nowPlaying.season ?? null,
+      episode: nowPlaying.episode ?? null,
+      positionSec: Math.max(0, player.currentTime || 0),
+      sentAt: Date.now(),
+    };
+    void Share.share({ message: shareMessage(invite, item.title) }).catch(() => {
+      // A cancelled share sheet is not an error worth reporting.
+    });
+  }
+
   function playEpisode(ep: Episode) {
     if (!item) return;
     // Downloaded episodes play from the phone, the rest stream.
@@ -727,6 +789,10 @@ export default function VideosScreen() {
   function stopPlaying() {
     playToken.current++;
     reread.current.clear();
+    if (startTimer.current) {
+      clearTimeout(startTimer.current);
+      startTimer.current = null;
+    }
     // Leaving is the last chance to record where it got to.
     void flushProgress().then(() => continueWatching().then(setWatched));
     setWantPlay(false);
@@ -914,8 +980,11 @@ export default function VideosScreen() {
         <Text numberOfLines={1} style={{ flex: 1, color: vt.text, fontWeight: '600' }}>
           {nowPlaying.title}
         </Text>
+        <Pressable onPress={startParty} hitSlop={10} accessibilityRole="button" accessibilityLabel="Watch together">
+          <Text style={{ color: vt.accent, fontWeight: '700', fontSize: 14 }}>Watch together</Text>
+        </Pressable>
         <Pressable onPress={stopPlaying} hitSlop={10}>
-          <Text style={{ color: vt.text, fontWeight: '700', fontSize: 16 }}>Close</Text>
+          <Text style={{ color: vt.text, fontWeight: '700', fontSize: 16, marginLeft: 14 }}>Close</Text>
         </Pressable>
       </View>
       {playlist && playlist.tracks.length > 1 && (

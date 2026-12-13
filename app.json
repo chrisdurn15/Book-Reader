@@ -22,7 +22,7 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.blormf.undefined"
+      "package": "com.chrisdurnien.bookreader"
     },
     "web": {
       "output": "server",

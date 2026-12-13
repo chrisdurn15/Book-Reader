@@ -23,8 +23,10 @@ import {
   pickServerExpression,
   PROVIDER_TEMPLATES,
   READ_SITE_FINGERPRINT_JS,
+  READ_SEASONS_JS,
   applyEpisodeTemplate,
   candidateFamily,
+  episodesCoverSeasons,
   preferCandidateFamily,
   classifyProvider,
   detailUrl,
@@ -580,8 +582,25 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
           };
         }
       }
-      // A show's page lists its episodes: that alone is a complete result, no embed needed.
+      // A show's page lists its episodes: that alone is a complete result, no embed needed. Whether it
+      // is *complete* is judged against the seasons the page advertises, not by counting episodes.
       if (episodes.length > 0 || usable.length > 0) {
+        let complete: boolean | undefined;
+        if (episodes.length > 0) {
+          const advertised = await bridge
+            .evalInPage<{ seasons: number[]; lastSeason: number | null; lastEpisodes: number }>(READ_SEASONS_JS, 4000)
+            .catch(() => null);
+          complete = episodesCoverSeasons(
+            episodes.map((e) => e.url),
+            advertised,
+          );
+          log(
+            'episodes cover ' +
+              (complete ? 'all' : 'only part') +
+              ' of the ' +
+              (advertised?.seasons?.length ? advertised.seasons.length + ' advertised seasons' : 'advertised seasons'),
+          );
+        }
         return {
           urls: usable,
           episodes,
@@ -589,6 +608,7 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
           year: yearOf(detail.year) || yearOf(card.year),
           thumb: detail.thumb || '',
           source: detail.source || fs.domain,
+          complete,
         };
       }
     }
@@ -657,10 +677,12 @@ async function passChallengeIfNeeded(): Promise<void> {
 
 /**
  * Whether a site's page actually covers the title: a show needs the whole episode list, not the one
- * season it happens to display, and a film needs one playable URL. A source that lists six episodes of
- * a seventy-three-episode show is not worth searching again, so this decides what gets remembered.
+ * season it happens to display, and a film needs one playable URL. `openCard` decides that from the
+ * seasons the page advertises (`episodesCoverSeasons`); this is the fallback for a page that advertises
+ * nothing.
  */
 function coversEverything(detail: FrontsideDetail): boolean {
+  if (typeof detail.complete === 'boolean') return detail.complete;
   const episodes = (detail.episodes ?? []).filter((e) => e.url && !isTrailerUrl(e.url));
   if (episodes.length === 0) {
     // Nothing episodic: a film is complete when there is something to play.

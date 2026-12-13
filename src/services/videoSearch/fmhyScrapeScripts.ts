@@ -34,6 +34,9 @@ export type FrontsideDetail = {
   docTitle?: string;
   // True when the only URL is the site's own movie page (no embed could be read from the DOM).
   page?: boolean;
+  // True when the episode list covers the first and last season the page advertises — see
+  // episodesCoverSeasons(). Unset when the site lists nothing episodic.
+  complete?: boolean;
 };
 
 export function searchUrl(fs: Frontside, query: string): string {
@@ -136,6 +139,72 @@ export function parseFmhySources(html: string): Frontside[] {
     }
   }
   return found;
+}
+
+// The seasons a show page *advertises*, which is the honest yardstick for "complete": almost every one
+// of these sites renders a season list (a select, a row of season links, "Season N" headings) before it
+// renders any episodes. A page that advertises twelve seasons and links six episodes of the first is
+// partial, and counting episodes alone cannot tell the difference.
+export const READ_SEASONS_JS = `() => {
+  const nums = new Set();
+  const add = (n) => { n = Number(n); if (n >= 1 && n <= 100) nums.add(n); };
+  for (const sel of Array.from(document.querySelectorAll('select'))) {
+    for (const o of Array.from(sel.options)) {
+      const t = (o.textContent || '').trim();
+      const v = (o.value || '').trim();
+      const byText = /^season\\s*(\\d{1,3})$/i.exec(t) || /^(\\d{1,3})$/.exec(t);
+      if (byText) add(byText[1]);
+      if (/^\\d{1,3}$/.test(v)) add(v);
+    }
+  }
+  for (const a of Array.from(document.querySelectorAll('a[href]'))) {
+    const h = a.getAttribute('href') || '';
+    const m = /\\/season\\/(\\d{1,3})/i.exec(h) || /[?&]season=(\\d{1,3})/i.exec(h)
+      || /season[-_]?(\\d{1,3})[-_]/i.exec(h);
+    if (m) add(m[1]);
+  }
+  for (const el of Array.from(document.querySelectorAll('option,h1,h2,h3,h4,button,li,span'))) {
+    const m = /^season\\s*(\\d{1,3})$/i.exec((el.textContent || '').trim());
+    if (m) add(m[1]);
+  }
+  const seasons = Array.from(nums).sort((a, b) => a - b);
+  const last = seasons.length ? seasons[seasons.length - 1] : null;
+  // The highest episode the page advertises for that last season, when it links them.
+  let lastEpisodes = 0;
+  if (last) {
+    const re = new RegExp('season[/=_-]?' + last + '[^0-9]{0,24}?episode[/=_-]?(\\\\d{1,3})', 'i');
+    for (const a of Array.from(document.querySelectorAll('a[href]'))) {
+      const m = re.exec(a.getAttribute('href') || '');
+      if (m) lastEpisodes = Math.max(lastEpisodes, Number(m[1]));
+    }
+  }
+  return { seasons, lastSeason: last, lastEpisodes };
+}`;
+
+// Does an episode list cover what the page says the show has? First and last advertised season must be
+// represented, and the last season must reach the episode the page advertises as its last.
+export function episodesCoverSeasons(
+  episodeUrls: string[],
+  advertised: { seasons?: number[]; lastSeason?: number | null; lastEpisodes?: number } | null,
+): boolean {
+  const bySeason = new Map<number, number>();
+  for (const url of episodeUrls) {
+    const se = seasonEpisode(url);
+    if (se.season == null || se.episode == null) continue;
+    bySeason.set(se.season, Math.max(bySeason.get(se.season) ?? 0, se.episode));
+  }
+  const seasons = (advertised?.seasons ?? []).filter((n) => Number.isFinite(n));
+  if (seasons.length === 0) {
+    // Nothing advertised to compare with: several seasons listed, or enough episodes that it cannot be
+    // a single displayed season.
+    return bySeason.size >= 2 || episodeUrls.length >= 8;
+  }
+  const first = Math.min(...seasons);
+  const last = Math.max(...seasons);
+  if (!bySeason.has(first) || !bySeason.has(last)) return false;
+  const wantLast = Number(advertised?.lastEpisodes ?? 0);
+  if (wantLast > 0 && (bySeason.get(last) ?? 0) < wantLast) return false;
+  return true;
 }
 
 // A show's page renders only the season it is showing, and its "Series I/II/…" dropdown swaps that

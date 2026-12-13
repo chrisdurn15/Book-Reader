@@ -765,7 +765,22 @@ export default function VideosScreen() {
       positionSec: Math.max(0, player.currentTime || 0),
       sentAt: Date.now(),
     };
-    void Share.share({ message: shareMessage(invite, item.title) }).catch(() => {
+    const message = shareMessage(invite, item.title);
+    if (Platform.OS === 'web') {
+      // Edge and Chrome on Windows have their own share sheet, which react-native-web hands over to. Where they
+      // do not, React Native Web's Alert is an empty function - so the fallback has to use the browser's own
+      // dialog, and copying the invitation is what makes it usable on a phone.
+      void Share.share({ message }).catch(() => {
+        const nav = (globalThis as { navigator?: { clipboard?: { writeText?: (t: string) => Promise<void> } } })
+          .navigator;
+        void nav?.clipboard?.writeText?.(message).catch(() => {});
+        (globalThis as { alert?: (m: string) => void }).alert?.(
+          'Invitation copied to the clipboard. Send it to your phone and open it there:\n\n' + message,
+        );
+      });
+      return;
+    }
+    void Share.share({ message }).catch(() => {
       // A cancelled share sheet is not an error worth reporting.
     });
   }

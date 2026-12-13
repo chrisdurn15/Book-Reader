@@ -62,9 +62,13 @@ import {
 
 // How many frontsides to try on the device. Each one costs a page load plus render wait, so this is
 // deliberately short: the remote extractor (when configured) walks the whole list instead.
-const DEVICE_FRONTSIDES = 3;
-// Upper bound on detail pages opened per search, so a slow site cannot hold the UI hostage.
-const MAX_DETAIL_PAGES = 3;
+// How many sites to try, and how many good ones to settle for. Three results is the goal, not three
+// attempts: a site that times out or has no card should not cost a slot, so the search works down the
+// list until it has three clean sources or runs out of candidates.
+const SEARCH_RESULTS = 3;
+const SEARCH_ATTEMPTS = 6;
+// Upper bound on detail pages opened per search, one per attempt, so a slow site cannot hold the UI.
+const MAX_DETAIL_PAGES = SEARCH_ATTEMPTS;
 // How many other sites an episode is looked for on after its own player had nothing to give. Every
 // ranked site is worth one look; the time budget below is what actually ends the hunt.
 const ALTERNATIVE_SITES = 40;
@@ -757,17 +761,21 @@ export async function searchFmhyOnDevice(
     const results: VideoResult[] = [];
     const tried: string[] = [];
     let opened = 0;
+    // Sites that answered with something worth showing. The search stops at three of these, not at
+    // three attempts: a site that fails costs nothing but its own slice.
+    let clean = 0;
     // How much each result actually covers, so the listing with the most episodes can be returned first
     // and remembered for this title.
-    const coverage = new Map<string, { episodes: number; domain: string; poster: boolean }>();
+    const coverage = new Map<string, { episodes: number; domain: string; poster: boolean; whole: boolean }>();
     // Whole-search budget. It is generous on purpose: results are shown as each site answers, so this
     // is the time until the *last* card appears, not the wait for the first one.
     const deadline = Date.now() + 90000;
-    const sites = ordered.slice(0, DEVICE_FRONTSIDES);
+    const sites = ordered.slice(0, SEARCH_ATTEMPTS);
 
     for (let index = 0; index < sites.length; index++) {
       const fs = sites[index];
       if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
+      if (clean >= SEARCH_RESULTS) break;
       if (Date.now() > deadline) break;
       // One slow site must not consume the whole-search budget, or the sites after it are never asked:
       // each gets an even share of what is left, and never less than it needs to search and open a card.
@@ -900,8 +908,9 @@ export async function searchFmhyOnDevice(
           const id = slugId(detail.title || card.title, q);
           if (results.some((r) => r.id === id)) continue;
           const poster = card.thumb || detail.thumb || '';
+          const whole = coversEverything(detail);
           details.set(id, detail);
-          coverage.set(id, { episodes: detail.episodes.length, domain: fs.domain, poster: !!poster });
+          coverage.set(id, { episodes: detail.episodes.length, domain: fs.domain, poster: !!poster, whole });
           results.push({
             id,
             title: detail.title || card.title,
@@ -919,6 +928,7 @@ export async function searchFmhyOnDevice(
           // One good card from this site is enough; the next site may have more episodes, so the
           // search carries on and the listing with the most episodes is the one returned first.
           if (worthUsing(detail, !!poster)) {
+            clean++;
             log(
               fs.domain +
                 ' lists the whole of "' +
@@ -926,8 +936,11 @@ export async function searchFmhyOnDevice(
                 '" (' +
                 detail.episodes.length +
                 ' episodes' +
-                (poster ? '' : ', no picture') +
-                ')',
+                (poster ? ', with a picture' : ', no picture') +
+                ') - ' +
+                clean +
+                '/' +
+                SEARCH_RESULTS,
             );
             break;
           }
@@ -938,14 +951,18 @@ export async function searchFmhyOnDevice(
       }
     }
 
-    // Best listing first: the source that shows the most episodes is the one worth opening, and it is
-    // the one remembered for this title. A source with no picture loses to one with a picture.
+    // Complete-and-pictured sources first, then the most episodes, then the picture: the result the
+    // screen shows first is the one worth opening, and the same one is remembered for this title.
     results.sort((a, b) => {
       const ca = coverage.get(a.id);
       const cb = coverage.get(b.id);
-      const pa = ca?.poster ? 1 : 0;
-      const pb = cb?.poster ? 1 : 0;
-      return (cb?.episodes ?? 0) - (ca?.episodes ?? 0) || pb - pa;
+      const wa = ca?.whole && ca.poster ? 1 : 0;
+      const wb = cb?.whole && cb.poster ? 1 : 0;
+      return (
+        wb - wa ||
+        (cb?.episodes ?? 0) - (ca?.episodes ?? 0) ||
+        (cb?.poster ? 1 : 0) - (ca?.poster ? 1 : 0)
+      );
     });
     const best = results.find((r) => {
       const c = coverage.get(r.id);
@@ -954,6 +971,11 @@ export async function searchFmhyOnDevice(
     const bestInfo = best ? coverage.get(best.id) : undefined;
     if (best && bestInfo) {
       void noteTitleSite(q, bestInfo.domain).catch(() => {});
+    }
+    // Three rows at most: the clean sources first, and partial ones only to fill the gaps when fewer
+    // than three sources had the whole title. Nothing is shown for a site that was merely attempted.
+    if (results.length > SEARCH_RESULTS) {
+      for (const dropped of results.splice(SEARCH_RESULTS)) details.delete(dropped.id);
     }
 
     if (results.length === 0 && tried.length === 0) tried.push('no frontside could be loaded');

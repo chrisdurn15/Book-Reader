@@ -92,6 +92,26 @@ A stream appearing is not the episode. These are the traps that were actually hi
 Only the mp4 duration (`mvhd` box) or the summed HLS `EXTINF` settles it: an episode is ~29 minutes, an
 ad is under two.
 
+## Where the multi-server sites keep their data
+
+They do have complete seasons and posters — in different places, which is why one reader missed them:
+
+| Site | Episode list | Player |
+| --- | --- | --- |
+| `tvids.icu` | real links, whole show: `/watch5445/red-dwarf/season-01-episode-06-me2` | "Server 1 ⌄" dropdown on the episode page |
+| `hydrahd.com` | real links, whole show: `/watchseries/<slug>/season/1/episode/6` | player container does not exist until it mounts (one empty iframe); page says "switch server using options below" |
+| `watchseries.bar` | **none in the DOM** — it renders episodes from `api.themoviedb.org/3/tv/326?…&api_key=…` called from its own JS | same page, "Play" |
+| `yt.vyla.cc` | hash routes, cards are `<div>`s | provider cycle via `#embedServerBtn` → "Next Server" |
+
+So `seasonEpisode()` and `READ_DETAIL_JS` now understand `/season/<s>/episode/<e>` and
+`season-01-episode-06-me2`, and `showIdFromUrl()` understands `/tv/<slug>/<id>` (watchseries' shape, which
+carries the TMDB id a provider needs).
+
+The pattern underneath all of them is **TMDB**: the show id, the season list, the episode names and the
+posters are TMDB data, and the sites are thin skins over it. Reading TMDB directly would give a complete
+episode list and a poster for every title in one place — it needs an API key decision (the sites embed a
+public one in their JavaScript), so it is written down here rather than done.
+
 ## The patterns worth automating
 
 1. **Providers beat aggregators.** The aggregators in the fmhy list embed one of a handful of players,

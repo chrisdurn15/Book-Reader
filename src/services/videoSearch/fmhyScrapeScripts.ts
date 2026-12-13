@@ -5,16 +5,14 @@
 
 export type Frontside = { name: string; domain: string; searchPath: string };
 
-// Bundled fallback list: used when fmhy cannot be reached, and merged in on every search. Kept short on
-// purpose — discovery supplies the real list, and every extra seed is a site the app may try to search.
-// The three below were measured playing episodes the busier sites cannot (FRONTSIDE-MINING.md), and
-// arrowtv is the one aggregator kept because its search is what reliably returns items with episode
-// lists; the rest of the old list was removed with the multi-server narrowing.
+// Bundled fallback list: used when fmhy cannot be reached, and merged in on every search. Kept to the
+// sites measured playing episodes (FRONTSIDE-MINING.md). Aggregators are deliberately absent — one that
+// shows six episodes of a seventy-three-episode show is incomplete, and an incomplete source costs more
+// than it gives: a search spends its budget on it and a season it cannot list is simply missing.
 export const FRONTSIDES: Frontside[] = [
   { name: 'ghostflix', domain: 'ghostflix.st', searchPath: '/search?q=' },
   { name: 'cinemaos', domain: 'cinemaos.in', searchPath: '/search?q=' },
   { name: 'movienerds', domain: 'movienerds.site', searchPath: '/search?q=' },
-  { name: 'arrowtv', domain: 'arrowtv.net', searchPath: '/search/?q=' },
 ];
 
 // A result card. `thumb` is the poster the site itself renders, and `kind` is what its URL says the
@@ -140,9 +138,15 @@ export function parseFmhySources(html: string): Frontside[] {
 // A show's page renders only the season it is showing, and its "Series I/II/…" dropdown swaps that
 // list in place. The lists themselves come from JSON on the site's own origin, so the show id is all
 // that is needed to get every episode — the dropdown never has to be driven.
+// A show id, in any of the shapes these sites use: "/tv/326", "/watch/tv/326",
+// "/tv/red-dwarf/326" (watchseries), "/media/tmdb-tv-326-red-dwarf".
 export function showIdFromUrl(url: string): string | null {
-  const m = String(url ?? '').match(/(?:\/(?:watch\/)?tv\/|tmdb-tv-)(\d{1,9})(?!\d)/i);
-  return m ? m[1] : null;
+  const s = String(url ?? '');
+  const direct = s.match(/(?:\/(?:watch\/)?tv\/|tmdb-tv-)(\d{1,9})(?!\d)/i);
+  if (direct) return direct[1];
+  // The id after a slug segment, which is how watchseries.bar writes it.
+  const slugged = s.match(/\/(?:tv|series|show)\/(?:[a-z0-9][a-z0-9-]*\/)(\d{1,9})(?=[/?#-]|$)/i);
+  return slugged ? slugged[1] : null;
 }
 
 // Episode links keep their numbering in the query ("?season=1&episode=6"), so those two numbers are
@@ -194,6 +198,12 @@ export function seasonEpisode(url: string): { season: number | null; episode: nu
     return { season: qs ? Number(qs[1]) : null, episode: Number(qe[1]) };
   }
   const se = url.match(/[?&](?:season|series|s)=(\d+)/i);
+  // Path segments, as the full-season sites write them: "/season/1/episode/6" (hydrahd) and
+  // "/season-01-episode-06-me2" (tvids).
+  const seg = url.match(/\/season[/=_-]?(\d{1,2})\/episode[/=_-]?(\d{1,3})(?=[/?#-]|$)/i);
+  if (seg) return { season: Number(seg[1]), episode: Number(seg[2]) };
+  const dashed = url.match(/\bseason[-_ ]?(\d{1,2})[-_ ]?episode[-_ ]?(\d{1,3})\b/i);
+  if (dashed) return { season: Number(dashed[1]), episode: Number(dashed[2]) };
   const slug = url.match(/\bs(?:eason)?[-_]?(\d{1,3})[-_ ]?e(?:p(?:isode)?)?[-_ ]?(\d{1,4})\b/i);
   if (slug) return { season: Number(slug[1]), episode: Number(slug[2]) };
   const pair = url.match(/\/(?:watch|episode|embed)\/[^/?#]+\/(\d+)\/(\d+)(?:[/?#]|$)/i);
@@ -524,7 +534,7 @@ export const READ_DETAIL_JS = `() => {
     const raw = a.getAttribute('href') || '';
     if (!raw || /^\\s*(#|javascript:|mailto:|tel:)/i.test(raw)) return;
     const url = abs(raw);
-    if (!/[?&]episode=/i.test(url) && !/\\/(episode|episodes|ep)\\//i.test(url)) return;
+    if (!/[?&]episode=/i.test(url) && !/\\/(episode|episodes|ep)\\//i.test(url) && !/season[/=_-]?\\d+[/=_-]?episode/i.test(url)) return;
     if (seenEp.has(url)) return;
     seenEp.add(url);
     let title = '';

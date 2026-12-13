@@ -465,17 +465,36 @@ There are exactly four places where "additive" could stop being true, and each h
 | **The invite link** | A new URL entry point changes launch behaviour; a malformed link must never crash the app. | `parseInvite()` already returns `null` on anything it does not understand (§6), and the handler must fall through to a normal launch. Test it with garbage: `bookreader://party/!!!`. |
 | **App Store review** | A visible-but-unusable feature is a rejection risk — a reviewer has no second device, so "Start a party" would appear broken. | Ship it **off**: `PARTY_ENABLED = false` in a constants file, flip it after the reviewer has approved and a second person exists. |
 
-### Ship it dark, then light it up
+### How a dormant feature gets turned on — three options, and what each costs
 
-```
-now            PARTY_ENABLED = false     code in the tree, tests green, no UI, no network
-store submit   PARTY_ENABLED = false     the reviewer sees the app as it is today
-approved       flip the flag in an OTA   (EAS update — no store re-review for a JS flag)
-second user    real two-device test      the only thing that cannot be done alone
-```
+**`expo-updates` is not installed in this app**, and `app.json` has no `updates` config or channel. So
+"flip the flag over the air" is *not* something that works today — it would first need
+`npx expo install expo-updates`, an `updates.url` and a `runtimeVersion`, and **another store build** to
+carry them. Worth knowing before planning around it.
 
-Nothing user-visible ships unverified, and the flag is a build-time constant rather than remote config,
-because a remote flag is a second feature to build and debug.
+| Option | To turn it on later | Cost now |
+| --- | --- | --- |
+| **A. A remote flag file** (recommended) | edit one JSON file on a URL the app already reads | ~20 lines: fetch on launch, cache it, default to `false` when it cannot be read. No native module, no rebuild, no review |
+| **B. EAS Update** | publish a JS bundle; users' apps pull it on next launch | a native dependency, `app.json` config, and a store build *now* to start using it |
+| **C. A build-time constant** | a new build and a new review (days) | nothing — but every later attempt at turning it on takes another review |
+
+A remote flag is not "remote config for everything": it is one boolean, read once per launch with a hard
+fallback to off, so a network failure can never turn the feature *on* and a dead endpoint can never break
+the app.
+
+### And the option people forget: ship it on
+
+Gating is only necessary if the single-user path would look broken. Creating a party, seeing yourself in
+the roster, and leaving is a complete flow — it just has nobody to talk to. If that path is clean (no
+errors, no empty screens, no spin), the feature can ship **enabled**, and a reviewer who cannot join
+someone else's room is no different from a reviewer who cannot receive a message with no one to send one.
+The decision is therefore about the solo path's polish, not about review rules.
+
+**What the App Store review actually is**, since it drove the flag advice: Apple reviews each *submitted
+build*, usually in a day or two (the first submission longer). A review is per binary, not per user and
+not per launch. And nobody ever installs a side-loaded copy to get a new feature — every user keeps the
+same App Store app; a flag only decides what that app draws. OTA JS updates, where enabled, arrive inside
+that same app.
 
 ### You do not need a second person to test most of it
 
@@ -499,7 +518,8 @@ and the deep link — can be proven before the store release.
 2. Unit-test `sync.ts` alone: it is pure functions (offset, target, drift, room lifetime), so it needs no
    phone at all.
 3. On device, run the Node co-watcher against a room and fix what it exposes.
-4. Ship the store build with the flag off; turn it on with an OTA once a second person can tap the link.
+4. Decide at submit time: ship it on if the solo path is clean, or ship it off behind a remote flag
+   (option A) and turn it on once a second person can tap the link.
 
 That way the riskiest work — the player wiring — is written while there is time to test it, and nothing
 reaches a reviewer or a user until it has been seen working.

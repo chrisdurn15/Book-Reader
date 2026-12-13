@@ -714,10 +714,11 @@ export async function searchFmhyOnDevice(
   // A title searched before starts with the site that answered completely last time, so a repeat
   // search finishes on its first site instead of walking the list.
   const preferred = await preferredSiteFor(q).catch(() => null);
-  const ordered = preferred
-    ? [...frontsides].sort((a, b) => (b.domain === preferred ? 1 : 0) - (a.domain === preferred ? 1 : 0))
+  const preferredHere = preferred && frontsides.some((s) => s.domain === preferred) ? preferred : null;
+  const ordered = preferredHere
+    ? [...frontsides].sort((a, b) => (b.domain === preferredHere ? 1 : 0) - (a.domain === preferredHere ? 1 : 0))
     : frontsides;
-  if (preferred) log('starting with ' + preferred + ', which had "' + q + '" before');
+  if (preferredHere) log('starting with ' + preferredHere + ', which had "' + q + '" before');
 
   return bridge.run(async () => {
     const results: VideoResult[] = [];
@@ -1211,6 +1212,29 @@ async function captureStream(pageUrl: string, avoidHosts: string[] = []): Promis
   if (last) {
     log('stream played after using the play control');
     return last;
+  }
+
+  // The click may have mounted a player that was not in the DOM before it — hydrahd's is exactly this:
+  // the page has no iframe until the overlay is pressed, and the iframe it then adds is the provider.
+  // Re-read the page and follow whatever appeared.
+  const afterClick = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000).catch(() => null);
+  const mounted = (afterClick?.urls ?? []).find(
+    (u) =>
+      u !== pageUrl &&
+      u !== frame &&
+      !isMediaFile(u) &&
+      !isTrailerUrl(u) &&
+      !avoidHosts.some((a) => sameSiteHost(hostOf(u), a)),
+  );
+  if (mounted) {
+    log('the play control mounted ' + mounted + '; opening it');
+    await bridge.load(mounted);
+    const hit = await bridge.waitForMedia(14000);
+    if (hit) {
+      log('stream played in the mounted player');
+      return hit;
+    }
+    log('the mounted player had nothing');
   }
 
   // The player may be holding its alternatives behind a menu. A dead first server is otherwise

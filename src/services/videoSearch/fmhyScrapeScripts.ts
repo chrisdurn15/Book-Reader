@@ -584,12 +584,15 @@ export const OPEN_SERVERS_JS = `() => {
 // the resolver reads the alternatives the page offers and tries them.
 export const READ_SERVERS_JS = `() => {
   const out = [];
+  // Labels that describe the menu rather than a server: hydrahd offers "Select a Server" and
+  // "(Original)" and neither is a choice.
+  const generic = /^(select a server|choose a server|servers?|server list|switch server|premium|\\(original\\)|original|auto|hd|sd|quality|settings|close)$/i;
   const sel = document.querySelector('select');
-  if (sel) { for (const o of sel.options) { const t = (o.textContent || '').trim(); if (t) out.push(t); } }
+  if (sel) { for (const o of sel.options) { const t = (o.textContent || '').trim(); if (t && !generic.test(t)) out.push(t); } }
   const nodes = document.querySelectorAll('button,a,li,[class*="server" i],[class*="source" i],[class*="iframe-button" i]');
   for (const el of nodes) {
     const t = (el.textContent || '').trim();
-    if (!t || t.length > 40) continue;
+    if (!t || t.length > 40 || generic.test(t)) continue;
     const cls = (el.className || '').toString();
     if (!/server|source|vid|embed|original|auto/i.test(t + ' ' + cls)) continue;
     if (/^(play|watch|share|download|like|subscribe|auto-next|cinema)$/i.test(t)) continue;

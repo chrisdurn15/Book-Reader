@@ -1,13 +1,17 @@
 /**
  * Curated mirror lists for the book sources.
  *
- * IMPORTANT: These domains rotate frequently. They are a *starting* list. The
- * runtime MirrorEngine merges in user-reported mirrors and a community-updated
- * list (see plans/annas-archive-plan.md, Phase 6). Never hardcode domains in
- * the request path — always go through the engine.
+ * IMPORTANT: these domains rotate. The list is a *seed*: `src/services/libgen.ts` reorders it by
+ * measured health (a mirror that fails is skipped for 10 minutes, a 404 on search for 24 hours), so
+ * the order here is only the starting opinion. Never hardcode a domain in a request path — read
+ * `libgenMirrorList()` instead.
+ *
+ * Verified 2026-12-13 from a plain HTTP client: libgen.la and libgen.vg answer search and download;
+ * libgen.is/.rs/.st are the same host (one IP) and refused connections; libgen.li/.bz refused too;
+ * libgen.gs and libgen.pm no longer resolve at all.
  */
 
-export type MirrorType = 'annas' | 'libgen' | 'zlibrary';
+export type MirrorType = 'libgen' | 'zlibrary';
 
 export interface MirrorEntry {
   type: MirrorType;
@@ -17,22 +21,12 @@ export interface MirrorEntry {
   priority: number;
 }
 
-// Anna's Archive — every mirror serves the same /search and /md5 paths.
-// These change over time; treat as a seed list.
-export const ANNA_MIRRORS: MirrorEntry[] = [
-  { type: 'annas', url: 'https://annas-archive.li', priority: 1 },
-  { type: 'annas', url: 'https://annas-archive.se', priority: 2 },
-  { type: 'annas', url: 'https://annas-archive.cc', priority: 3 },
-  { type: 'annas', url: 'https://annas-archive.org', priority: 4 },
-  { type: 'annas', url: 'https://annas-archive.is', priority: 5 },
-  { type: 'annas', url: 'https://annas-archive.at', priority: 6 },
-];
-
-// LibGen mirrors (used as fallback upstreams inside Anna's detail pages).
 export const LIBGEN_MIRRORS: MirrorEntry[] = [
-  { type: 'libgen', url: 'https://libgen.gs', priority: 1 },
-  { type: 'libgen', url: 'https://libgen.st', priority: 2 },
-  { type: 'libgen', url: 'https://libgen.rs', priority: 3 },
+  // Verified working 2026-12-13 (search 200 with 25 rows, download resolves to cdnN.booksdl.lc).
+  { type: 'libgen', url: 'https://libgen.la', priority: 1 },
+  { type: 'libgen', url: 'https://libgen.vg', priority: 2 },
+  // Kept as fallbacks: they were the historical hosts and may answer from other networks.
+  { type: 'libgen', url: 'https://libgen.is', priority: 3 },
   { type: 'libgen', url: 'https://libgen.li', priority: 4 },
 ];
 
@@ -42,12 +36,8 @@ export const ZLIBRARY_MIRRORS: MirrorEntry[] = [
   { type: 'zlibrary', url: 'https://1lib.fr', priority: 2 },
 ];
 
-/** Every mirror across all sources, seed list. Engine appends user-reported ones. */
-export const ALL_MIRROR_SEEDS: MirrorEntry[] = [
-  ...ANNA_MIRRORS,
-  ...LIBGEN_MIRRORS,
-  ...ZLIBRARY_MIRRORS,
-];
+/** Every mirror across all sources, seed list. */
+export const ALL_MIRROR_SEEDS: MirrorEntry[] = [...LIBGEN_MIRRORS, ...ZLIBRARY_MIRRORS];
 
 // Realistic browser User-Agents rotated per request.
 export const USER_AGENTS = [

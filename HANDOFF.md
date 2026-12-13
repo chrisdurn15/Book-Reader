@@ -8,6 +8,79 @@ native background-task launcher and a Playwright server that no longer exist in 
 `fmhy-extractor/server.py` still runs and still works, but it is optional (`EXPO_PUBLIC_FMHY_API_URL`)
 and the app does not need it.
 
+## Books: LibGen is the only shadow source, and it works
+
+**Anna's Archive is gone** — do not re-add it. Its 8 services, the unreachable `/book-search` stack (8 more
+files) and `plans/annas-archive-plan.md` were deleted on 2026-12-13; `grep -ri anna src/` must stay empty.
+
+**One implementation of LibGen lives in `src/services/libgen.ts`** (search, 9-column table parsing, mirror
+health, and the download chain). `src/app/index.tsx` only maps a row to a `SearchResult`.
+
+- Working mirrors, measured: **`libgen.la`, `libgen.vg`**. `libgen.is/.rs/.st` are one dead host;
+  `.li/.bz` refuse; `.gs/.pm` no longer resolve. The list is a seed — `libgenMirrorList()` reorders it by
+  health (10 min after a network failure, 24 h after a 404 on search).
+- **`/get.php?md5=` is an HTML landing page, not a file.** The chain is
+  `/get.php?md5=` → the relative `get.php?md5=…&key=…` anchor → `206` → redirect to `cdnN.booksdl.lc`.
+  `ALLOWED_HOSTS` must keep `booksdl.lc` or the download is refused as an unexpected address.
+- Live check: `searchLibgenRows()` returns 26 rows with author/year/size/format, and a resolved download
+  answers `206` with `PK\x03\x04` (EPUB).
+
+## Docs written in this repo (read before touching the matching area)
+
+**`BOOKS-AUDIT.md`** is the book-reader survey and its implementation record: **LibGen works but the app can't reach it** — the two live
+mirrors (`libgen.la`, `libgen.vg`) are not in the search list, and `/get.php?md5=` is an HTML landing page so
+downloads save a web page (the real chain is `get.php?md5=…&key=…` → `cdnN.booksdl.lc`). It also carries the
+full **Anna's Archive removal inventory** (~1,463 lines, 8 files, 3 screens) and the trim list (an
+unreachable `/book-search` stack, two LibGen implementations, two mirror lists).
+
+**`THEME-SPEC.md`** is the visual template for the video side: **Nocturne** (dark, primary) and **Matinee**
+(light twin), with computed contrast ratios, a four-level depth system, exact gradient stops, the
+poster/`avgHue` wash, a component-by-component map and a mechanical migration off `readerThemes.ts`.
+The Videos area stops inheriting the reader's beige; the reader keeps its three themes.
+
+**`PLAYER-UI-SPEC.md`** is the player + episode-list design: why the native controls have to be replaced
+(`nativeControls={false}`) rather than styled, the SDK 58 APIs that make it look professional
+(`onFirstFrameRender` cover image, `generateThumbnailsAsync` scrubber frames, subtitle/audio track lists),
+and the per-episode **still + air date** — verified to come back for 6/6 episodes from the TMDB mirror.
+Not implemented.
+
+**`VIDEOS-HOME-SPEC.md`** is the design for the Movies & TV screen: a home deck of ~20 popular titles from a
+**randomly picked source**, and a single search bar whose trailing dropdown selects the directory (replacing
+the three chip rows). Not implemented — spec only, with the deck pool, the per-directory request recipes, the
+card mapping and the states/copy.
+
+**`SOURCE-LIVE.md`** is the fourth survey and answers "what about live broadcasts": the official FAST
+catalogues (Pluto's keyless 474-channel API with EPG and HLS, i.mjh.nz guides), the `iptv-org` universe
+(18,933 streams with logos, EPG and **per-stream `user_agent`/`referrer`** — four of four streams fetched
+`#EXTM3U` from this machine), and the keyless live-sports API
+`h5-sport-api.aoneroom.com/wefeed-h5api-bff/sport/aggregate-v1`. It also explains why live needs different
+health rules (minutes-scale cooldowns, geo dominant, EPG freshness as the liveness signal).
+
+**`SOURCE-ROTATION.md`** is the third survey and answers "what happens when these die": it points at the
+public rotating lists that actually exist (Kunai's generated `provider-status.json`, the
+`tmdb-embed-providers` probe helpers, CloudStream repo manifests), records the **proven quarantine rules**
+(404/410 → 24h, persistent 5xx → 1h after 2 titles or 3 consecutive fails, 429 is definitive, unknown ranks
+with healthy), and corrects the record on **movy.sx** — it *is* a source (`api.wecollege.net`, 16 lanes,
+STREAMCRYPTO `enc=2`), just refused from this network. Also notes that the `x-playback-environment` claim
+did not reproduce.
+
+**`SOURCE-API-LIST.md`** is the second survey: it proves **`db.wecollege.net/3/` is a keyless TMDB API**
+(search, cards, descriptions, seasons, IMDb join — nothing to sign up for), records a working TMDB key found
+in the wild, catalogs the 12 curated provider templates with which are dead, and gives the checklist for
+finding the next one. movy.sx was chased and disproved as a source (TMDB front + Amazon ads); its metadata
+call is the find.
+
+**`SOURCE-CATALOGUE.md`** is the follow-up list: the two catalogues (MovieBox and Vix), the exact
+keyless endpoints for search / metadata / seasons / streams, the field-by-field metadata map (poster,
+blurHash, description, rating, duration), and the instructions for building a resolver registry. Nothing
+in it is implemented yet.
+
+**`SOURCE-TRACE.md`** answers "where do these sites get the videos": they are all skins over MovieBox
+(`mwVault`, the `*.hakunaymatata.com` CDNs), and an episode can be resolved by **two plain HTTP
+requests** to `vidlink.pro` (TV, MP4 qualities with `duration`) and `vixsrc.to` (films, HLS with
+subtitles) — no WebView, no player, no capture. Read it before extending the capture path; the WebView
+is still needed to *find* a title, not to *resolve* an episode.
+
 **`FRONTSIDE-MINING.md`** records which of the ~40 curated frontsides can actually play a specific
 episode (Red Dwarf S1E6), what their URL shapes and player families are, and how they were measured.
 Read it before changing how sites are discovered, ranked or retried — it is the evidence behind the

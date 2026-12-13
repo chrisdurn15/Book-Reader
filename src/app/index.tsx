@@ -14,7 +14,6 @@ import {
   TextInput,
   useWindowDimensions,
   View,
-  Linking,
   Platform,
 } from 'react-native';
 import { getRandomUserAgent } from '../constants/network';

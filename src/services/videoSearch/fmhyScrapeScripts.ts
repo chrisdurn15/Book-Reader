@@ -255,6 +255,22 @@ export function applyEpisodeTemplate(
     .replace(/\{e\}/g, String(episode));
 }
 
+// The players the aggregators embed, addressing an episode by TMDB id alone. They are what a site like
+// VylaTube cycles through with its "Next Server" button, and the one that played the episode nothing
+// else could (VidLink) answers with no aggregator in front of it. Trying these first means a retry costs
+// one page load instead of a search, a detail page and an episode list. Measured against Red Dwarf S1E6
+// in FRONTSIDE-MINING.md; `orderForRetry` moves whichever plays to the front.
+//
+// The other four providers VylaTube lists (Cinezo, CineSrc, FlaxMovies, nxsha, VidBolt, VidFast) answer
+// only inside their aggregator, so they are not here: the way to rediscover one is to run VylaTube's
+// `#embedServerBtn` → "Next Server" cycle, not to embed it directly.
+export const PROVIDER_TEMPLATES: string[] = [
+  'https://vidlink.pro/tv/{id}/{s}/{e}',
+  'https://ghostflix.st/play?id={id}&type=tv&season={s}&episode={e}',
+  'https://cinemaos.in/watch/tv/{id}?season={s}&episode={e}',
+  'https://movienerds.site/watch/tv/{id}?season={s}&episode={e}',
+];
+
 // The TMDB-backed frontsides address a show by its TMDB id, which is the same number in every one of
 // them: an episode one site cannot serve can be looked for on another without searching at all.
 export function showUrlsForId(fs: Frontside, id: string): string[] {

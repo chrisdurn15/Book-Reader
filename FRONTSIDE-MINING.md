@@ -35,6 +35,30 @@ episode**. Grouping an entry's mirrors together as "the same site" would have th
 `ghostflix` and `cinemaos` return the same media file from the same CDN family, so they are one source
 in two places. `movienerds` is independent (a third-party proxy to `planetaryodyssey.xyz`).
 
+**And one provider, which is the better answer: `vidlink.pro`.** `https://vidlink.pro/tv/326/1/6` plays
+E6 (`bcdn4.hakunaymatata.com/resource/761a1de7….mp4`, the same 29.5-minute file) with **nothing in front
+of it** — no aggregator, no search. E1 returns a different file (`…/618995a4….mp4`). That is the shape
+worth preferring: one page load, TMDB id in the URL.
+
+## VylaTube (`yt.vyla.cc`): an aggregator over providers
+
+The site that "streams pretty easily" is a meta-site, and it is worth understanding rather than scraping:
+
+- **Its routes are hash routes**: `#/search/<query>` and `#/watch/tv/<tmdbId>/<season>/<episode>`.
+  A fragment route is invisible to a URL-pattern search and to anything that reads `a[href]`.
+- **Every link is `href="#"`.** The result cards are `<div class="search-title">Red Dwarf</div>`; the app's
+  `READ_CARDS_JS` needs anchors, so it saw no results at all — the reason both mining passes marked this
+  site "no search results" while a person finds the show in two clicks.
+- **It embeds a provider, not a stream.** `#/watch/tv/326/1/1` iframes `player.cinezo.live/embed/tv/326/1/1`.
+- **"66 sources" is a cycle, not a list.** The pill in the player (`#embedServerBtn`, labelled with the
+  current provider) opens *Reload / Next Server / Cancel*. Pressing "Next Server" switches the iframe to
+  the next provider. Cycling on S1E6 walked **Cinezo → CineSrc → FlaxMovies → nxsha → VidBolt → VidFast →
+  VidLink**, and only **VidLink** produced a stream. That cycle is the cheapest way to discover new
+  providers: it is one page and one button per provider.
+
+So the useful output of this site is its provider list, not the site. `vidlink.pro` was taken from it and
+now leads `PROVIDER_TEMPLATES` in the app.
+
 Everything else — 243 of 246 hosts — does not serve this episode.
 
 ## How each site was tested
@@ -70,7 +94,12 @@ ad is under two.
 
 ## The patterns worth automating
 
-1. **The same show has the same TMDB id everywhere.** `ghostflix.st/play?id=326`, `cinemaos.in/tv/326`,
+1. **Providers beat aggregators.** The aggregators in the fmhy list embed one of a handful of players,
+   and those players address an episode by TMDB id alone (`vidlink.pro/tv/{id}/{s}/{e}`,
+   `ghostflix.st/play?id={id}&…`, `cinemaos.in/watch/tv/{id}?season=…`). Hitting a provider directly is
+   one page load; hitting an aggregator is a search, a detail page, an episode list and *then* the same
+   player. The app now tries `PROVIDER_TEMPLATES` first, before any site is opened.
+2. **The same show has the same TMDB id everywhere.** `ghostflix.st/play?id=326`, `cinemaos.in/tv/326`,
    `movienerds.site/tv/326`, `cinezo.st/tv/326`, `flystream.net/tv/326`, `7movies.mn/tv/326`,
    `atlantic.bz/title/tv/326`. The id is already in the URL that failed, so a retry never has to search.
 2. **Each site states the episode in its own route**, and that route is stable:

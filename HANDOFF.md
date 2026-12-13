@@ -133,8 +133,19 @@ then the video plays in `expo-video`. The in-app WebView overlay is only a fallb
 
   So `resolveFmhyStreamElsewhere()` could not save an episode like S1E6 from that list — which is why
   the whole fmhy list was mined instead (`FRONTSIDE-MINING.md`). Three sites do serve it and are now
-  seeded: **ghostflix.st**, **cinemaos.in** (the same file through another CDN) and **movienerds.site**.
-  The dialog naming the sites that were checked is still the honest output when nothing has it.
+  seeded: **ghostflix.st**, **cinemaos.in** (the same file through another CDN) and **movienerds.site**,
+  and so does the provider **`vidlink.pro`** — `https://vidlink.pro/tv/326/1/6` plays it with nothing in
+  front of it. The dialog naming the sites that were checked is still the honest output when nothing has it.
+- **Providers are the layer under the aggregators, and they are cheaper to use.** Almost every fmhy
+  "streaming site" is a skin over one of a few players, and those players take a TMDB id and an episode
+  directly. `PROVIDER_TEMPLATES` in `fmhyScrapeScripts.ts` is tried **first** by the retry, before any
+  site is opened: one page load each, no search, no detail page, no episode list. A site like
+  **VylaTube** (`yt.vyla.cc`, the one with "66 sources") is not a player at all — it is a cycle over
+  providers: hash routes (`#/watch/tv/326/1/6`), every link `href="#"` (so `READ_CARDS_JS` is blind to
+  it, which is why mining called it "no search results"), and a pill in the player (`#embedServerBtn`)
+  whose menu is *Reload / Next Server / Cancel*. Cycling on S1E6 walked **Cinezo → CineSrc → FlaxMovies →
+  nxsha → VidBolt → VidFast → VidLink**, and only VidLink played. That cycle is the cheapest way to find
+  new providers; embedding the other five directly returns nothing.
 - **A stream appearing is not the episode.** Four traps, all of which were actually hit while mining:
   - **Ad clips shared across sites.** `subduepaler.cyou/lp/….mp4` (171–282 KB, 0.0–0.2 min) was the
     "stream" for aether.st, catflix.mov, meowly and moviepire; `macdn.aoneroom.com/…-sd.mp4` (4 MB,

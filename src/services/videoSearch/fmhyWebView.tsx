@@ -19,6 +19,7 @@ import {
   READ_DETAIL_JS,
   READ_PAGE_STATE_JS,
   RETRY_PLAYER_JS,
+  PROVIDER_TEMPLATES,
   applyEpisodeTemplate,
   classifyProvider,
   detailUrl,
@@ -877,6 +878,30 @@ export async function resolveFmhyStreamElsewhere(
       return { found: { stream, pageUrl, site: fs.domain }, tried };
     };
 
+    // Pass 0: the players the aggregators embed, which take only a TMDB id, a season and an episode.
+    // This is where the episode no aggregator could play was found, so it runs before any site is
+    // opened: one page load each, no search, no detail page, no episode list.
+    if (season != null && episode != null) {
+      const providers = PROVIDER_TEMPLATES.map((template, i) => {
+        const host = hostOf(applyEpisodeTemplate(template, id, season, episode));
+        const rec = knowledge.stats[host];
+        return { template, host, i, score: rec ? rec.ok * 10 - rec.bad * 3 : 0 };
+      }).sort((a, b) => b.score - a.score || a.i - b.i);
+      for (const provider of providers) {
+        if (out_of_time()) break;
+        const url = applyEpisodeTemplate(provider.template, id, season, episode);
+        onProgress?.('Trying ' + provider.host + '…');
+        log('provider ' + url);
+        const hit = await captureStream(url, avoid).catch(() => null);
+        if (!tried.includes(provider.host)) tried.push(provider.host);
+        if (hit) {
+          return worked({ name: provider.host, domain: provider.host, searchPath: '/search/?q=' }, url, hit);
+        }
+        log(provider.host + ': the provider had nothing');
+        void noteSiteOutcome(provider.host, false).catch(() => {});
+      }
+    }
+
     // Pass 1: a route shape this site has played before — one page load, no search, no episode list.
     // This is what lets a site that worked last week work now without rediscovering how it works.
     if (season != null && episode != null) {
@@ -1123,3 +1148,4 @@ const styles = StyleSheet.create({
   // While the person is being asked to tick a check, the browser has to be big enough to show it.
   hostShown: { flex: 1, backgroundColor: '#000' },
 });
+

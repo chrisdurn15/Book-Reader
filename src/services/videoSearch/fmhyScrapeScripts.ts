@@ -392,6 +392,11 @@ export function seasonEpisode(url: string): { season: number | null; episode: nu
   if (seg) return { season: Number(seg[1]), episode: Number(seg[2]) };
   const dashed = url.match(/\bseason[-_ ]?(\d{1,2})[-_ ]?episode[-_ ]?(\d{1,3})\b/i);
   if (dashed) return { season: Number(dashed[1]), episode: Number(dashed[2]) };
+  // "/tv/326/1/6" — the shape this app's own episode URLs use for a provider page
+  // (vidlink.pro/tv/<id>/<s>/<e>). Without it every episode resolved as a *film*, which is how every
+  // episode of a show played the same movie.
+  const triple = url.match(/\/(?:tv|show|series)\/\d{1,9}\/(\d{1,2})\/(\d{1,3})(?:[/?#]|$)/i);
+  if (triple) return { season: Number(triple[1]), episode: Number(triple[2]) };
   const slug = url.match(/\bs(?:eason)?[-_]?(\d{1,3})[-_ ]?e(?:p(?:isode)?)?[-_ ]?(\d{1,4})\b/i);
   if (slug) return { season: Number(slug[1]), episode: Number(slug[2]) };
   const pair = url.match(/\/(?:watch|episode|embed)\/[^/?#]+\/(\d+)\/(\d+)(?:[/?#]|$)/i);

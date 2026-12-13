@@ -118,6 +118,7 @@ button is the way in from books.
 | `BOOKS-AUDIT.md` | Book-reader survey **and its fix**: LibGen mirrors/parsing/download chain corrected, Anna's Archive and the dead `/book-search` stack deleted (commit `4b2ecaf`) |
 | `TITLE-CARDS.md` | Per-service top-show cards, metadata only: JustWatch `popularTitles` + the TMDB mirror's `discover` by provider/genre/region. **Not implemented** |
 | `CARD-TO-PLAYBACK.md` | How a card becomes a stream: TMDB cards already carry the id (10/10 resolved), JustWatch cards need one title+year lookup (3/3), shows→vidlink and films→vixsrc, and a shelf must never resolve eagerly (a burst earns 429). **Not implemented** |
+| `TITLE-CARDS-SERVICES.md` | The finished service list: codes come from JustWatch's own `packages(country)` catalogue (353 US, 162 GB, 80 AU…), with 42 services verified by querying them, the regional set, the TMDB fallback for Freevee/Crackle, and corrections to the tier codes (`ppp`/`ppe`, `pct` vs `pcp`). **Not implemented** |
 
 ## What only a device can verify
 

@@ -28,6 +28,7 @@ import {
   applyEpisodeTemplate,
   candidateFamily,
   episodesCoverSeasons,
+  selectSeasonExpression,
   onePerFamily,
   preferCandidateFamily,
   classifyProvider,
@@ -609,6 +610,20 @@ async function openCard(fs: Frontside, card: FrontsideCard): Promise<FrontsideDe
             source: detail.source || fs.domain,
           };
         }
+        // No JSON to ask: step through every season the page advertises and keep what each one lists.
+        // This is how a dropdown clone (comvie, hydrahd) gives up the whole show rather than one season.
+        const whole = await everySeasonEpisodes(detail, episodes);
+        if (whole.length > episodes.length) {
+          return {
+            urls: usable,
+            episodes: whole,
+            title: titleOf(detail, card.title),
+            year: yearOf(detail.year) || yearOf(card.year),
+            thumb: detail.thumb || '',
+            source: detail.source || fs.domain,
+            complete: true,
+          };
+        }
       }
       // A show's page lists its episodes: that alone is a complete result, no embed needed. Whether it
       // is *complete* is judged against the seasons the page advertises, not by counting episodes.
@@ -684,6 +699,38 @@ async function siteFingerprint(): Promise<string> {
     .catch(() => null);
   if (!fp) return '';
   return [fp.framework || '?', fp.box ? 'box' : 'nobox', fp.cards ? 'cards' : 'nocards'].join('+');
+}
+
+/**
+ * Every season of a show, collected by selecting each one the page advertises and keeping the episode
+ * links that appear. This is the only way a dropdown clone (comvie, hydrahd) gives up more than the
+ * season it opened on — they render one season at a time and keep the rest behind a control.
+ */
+async function everySeasonEpisodes(detail: FrontsideDetail, known: FrontsideEpisode[]): Promise<FrontsideEpisode[]> {
+  const advertised = await bridge
+    .evalInPage<{ seasons: number[]; lastSeason: number | null; lastEpisodes: number }>(READ_SEASONS_JS, 4000)
+    .catch(() => null);
+  const seasons = (advertised?.seasons ?? []).filter((n) => Number.isFinite(n));
+  if (seasons.length < 2) return known;
+  const found: FrontsideEpisode[] = [...known];
+  const seen = new Set(found.map((e) => e.url));
+  let picked = 0;
+  for (const season of seasons.slice(0, 15)) {
+    const ok = await bridge.evalInPage<boolean>(selectSeasonExpression(season), 3000).catch(() => false);
+    if (!ok) continue;
+    picked++;
+    await sleep(900);
+    const page = await bridge.evalInPage<FrontsideDetail>(READ_DETAIL_JS, 5000).catch(() => null);
+    for (const ep of page?.episodes ?? []) {
+      if (!ep.url || seen.has(ep.url) || isTrailerUrl(ep.url)) continue;
+      seen.add(ep.url);
+      found.push(ep);
+    }
+  }
+  if (picked > 0) {
+    log('walked ' + picked + ' season(s) and found ' + found.length + ' episode(s)');
+  }
+  return found;
 }
 
 async function passChallengeIfNeeded(): Promise<void> {
@@ -1457,7 +1504,17 @@ async function captureStream(pageUrl: string, avoidHosts: string[] = []): Promis
     log('the play control mounted ' + mounted + '; opening it');
     noteProvider(pageUrl, mounted);
     await bridge.load(mounted);
-    const hit = await bridge.waitForMedia(14000);
+    let hit = await bridge.waitForMedia(10000);
+    if (!hit) {
+      // Many of these players still need a press of their own play button before they fetch anything.
+      // That is the "extra click": it happens here, inside the hidden browser, so the person is never
+      // handed the site to do it themselves.
+      const pressed = await bridge.evalInPage<boolean>(CLICK_PLAY_JS, 3000).catch(() => false);
+      if (pressed) {
+        log('pressed the player own play control; waiting for it');
+        hit = await bridge.waitForMedia(9000);
+      }
+    }
     if (hit) {
       log('stream played in the mounted player');
       return hit;

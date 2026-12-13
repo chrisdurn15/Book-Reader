@@ -170,6 +170,38 @@ export function onePerFamily(sites: Frontside[]): Frontside[] {
   return out;
 }
 
+// These pages show one season at a time behind a control: a <select>, a "Season N" button, or a
+// dropdown like comvie's and hydrahd's. Selecting a season is how the rest of the show is reached, so
+// the reader can collect all of them instead of the one the page happened to open on.
+export function selectSeasonExpression(season: number): string {
+  return `() => {
+  const want = ${JSON.stringify(String(season))};
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const sel = document.querySelector('select');
+  if (sel) {
+    for (const o of Array.from(sel.options)) {
+      const t = norm(o.textContent);
+      if (t === norm('season ' + want) || t === norm('series ' + want) || t === want) {
+        sel.value = o.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }
+    }
+  }
+  // Buttons and list items that name the season, shortest label first so a wrapper is not clicked.
+  const nodes = Array.from(document.querySelectorAll('button,a,li,option,div[role="option"],[class*="season" i]'))
+    .filter((el) => {
+      const t = norm(el.textContent);
+      return (t === norm('season ' + want) || t === norm('series ' + want) || t === norm('s' + want) || t === want)
+        && (el.textContent || '').trim().length < 24;
+    });
+  for (const el of nodes) {
+    try { el.click(); return true; } catch (e) {}
+  }
+  return false;
+}`;
+}
+
 // The seasons a show page *advertises*, which is the honest yardstick for "complete": almost every one
 // of these sites renders a season list (a select, a row of season links, "Season N" headings) before it
 // renders any episodes. A page that advertises twelve seasons and links six episodes of the first is

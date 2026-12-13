@@ -205,11 +205,10 @@ export default function VideosScreen() {
         }, 1800);
         return;
       }
-      console.log('[fmhy] falling back to the site page ' + uri);
-      setWantPlay(false);
-      setResolving('');
-      setWebState('loading');
-      setWebPage(uri);
+      // A second provider refused it too. No website is opened for this: the person is told, and the
+      // player stops, rather than being left to drive a site's own page by hand.
+      console.log('[fmhy] another source refused it too; stopping ' + uri);
+      stopPlaying();
     }
   });
 
@@ -596,17 +595,14 @@ export default function VideosScreen() {
           (alt.tried.length > 0
             ? 'Checked ' + alt.tried.slice(0, 3).join(', ') + (alt.tried.length > 3 ? ' and ' + (alt.tried.length - 3) + ' more' : '') + '. '
             : '') +
-            'None of them started on their own. Some players only run once someone presses play — the page may need a tap, and possibly a server picked from its menu.',
-          [
-            { text: 'Close', style: 'cancel', onPress: () => stopPlaying() },
-            { text: 'Open it — press play', onPress: () => { setWebState('loading'); setWebPage(track.uri); } },
-          ],
+            'None of them started on their own. Some players only run once someone presses play — the page may need a tap, and possibly a server picked from its menu. This one could not be started for you.',
+          [{ text: 'OK', onPress: () => stopPlaying() }],
         );
         return;
       }
-      // The stream was read but the player refused it: its own page is then the only thing that plays.
-      setWebState('loading');
-      setWebPage(track.uri);
+      // The stream was read but the player refused it. Its own page used to be opened here, which
+      // handed the person a website to drive by hand; the answer now is the message above, not that.
+      stopPlaying();
       return;
     }
     // The frontsides hand back embed and provider *pages*, not media files. expo-video would fail on

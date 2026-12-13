@@ -844,6 +844,12 @@ export async function searchFmhyOnDevice(
         try {
           const detail = await openCard(fs, card);
           if (!detail) continue;
+          // A page with neither episodes nor a player is the last-resort fallback row ("Open on …").
+          // It is not a result: tapping it can only fail, so it is not offered.
+          if (detail.page && detail.episodes.length === 0) {
+            tried.push(fs.name + ': nothing playable');
+            continue;
+          }
           const id = slugId(detail.title || card.title, q);
           if (results.some((r) => r.id === id)) continue;
           details.set(id, detail);

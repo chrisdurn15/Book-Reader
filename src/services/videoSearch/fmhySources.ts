@@ -4,7 +4,7 @@
 
 import * as FileSystem from 'expo-file-system/legacy';
 
-import { FRONTSIDES, parseFmhySources, type Frontside } from './fmhyScrapeScripts';
+import { FRONTSIDES, SOURCE_SECTIONS, parseFmhySources, type Frontside } from './fmhyScrapeScripts';
 
 const SOURCES_URL = 'https://fmhy.net/video';
 // A day: sites migrate, but not by the hour.
@@ -45,9 +45,12 @@ const cacheFile = (FileSystem.documentDirectory ?? '') + 'fmhy-sources.json';
 // What past plays taught us lives in its own file: it must survive the source list being rebuilt.
 const recordsFile = (FileSystem.documentDirectory ?? '') + 'fmhy-site-records.json';
 
-// Bump when the ordering logic changes so an old cache cannot keep a stale order alive.
-const CACHE_VERSION = 5;
-type Cache = { v?: number; at: number; sites: Frontside[] };
+// Bump when the ordering logic changes so an old cache cannot keep a stale order alive. The sections
+// are part of the key as well: narrowing the scraped list must invalidate a day-old cache immediately,
+// which is a bug that already bit once (arrowtv stayed in the list for a day after it was dropped).
+const CACHE_VERSION = 6;
+const CACHE_SECTIONS = SOURCE_SECTIONS.join(',');
+type Cache = { v?: number; at: number; sections?: string; sites: Frontside[] };
 
 let memory: Cache | null = null;
 let memoryRecords: Record<string, SiteRecord> | null = null;
@@ -282,8 +285,9 @@ async function readCache(): Promise<Cache | null> {
     if (!info.exists) return null;
     const raw = JSON.parse(await FileSystem.readAsStringAsync(cacheFile)) as Cache;
     if (!raw || !Array.isArray(raw.sites) || raw.sites.length === 0) return null;
-    // Written before ranking existed, or by an older ranking: rebuild it.
+    // Written before ranking existed, by an older ranking, or for a different set of sections: rebuild.
     if (raw.v !== CACHE_VERSION) return null;
+    if (raw.sections !== CACHE_SECTIONS) return null;
     if (Date.now() - Number(raw.at) > TTL_MS) return null;
     memory = raw;
     return raw;
@@ -379,7 +383,7 @@ export async function getFrontsides(): Promise<Frontside[]> {
   const discovered = await discover();
   const sites = await rank(merge(discovered, FRONTSIDES));
   console.log('[fmhy] sources: ' + (discovered.length ? discovered.map((s) => s.domain).join(', ') : 'bundled only'));
-  await writeCache({ v: CACHE_VERSION, at: Date.now(), sites });
+  await writeCache({ v: CACHE_VERSION, at: Date.now(), sections: CACHE_SECTIONS, sites });
   return sites;
 }
 

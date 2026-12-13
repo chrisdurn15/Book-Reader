@@ -395,22 +395,29 @@ function merge(discovered: Frontside[], bundled: Frontside[]): Frontside[] {
  * Never throws: a failed lookup just means the bundled list is used.
  */
 export async function getFrontsides(): Promise<Frontside[]> {
+  const knowledge = await getSiteKnowledge().catch(() => null);
   const cached = await readCache();
-  if (cached) return byDeclaredSources(cached.sites);
+  if (cached) return byDeclaredSources(cached.sites, knowledge);
   const discovered = await discover();
   const sites = await rank(merge(discovered, FRONTSIDES));
   console.log('[fmhy] sources: ' + (discovered.length ? discovered.map((s) => s.domain).join(', ') : 'bundled only'));
   await writeCache({ v: CACHE_VERSION, at: Date.now(), sections: CACHE_SECTIONS, sites });
-  return byDeclaredSources(sites);
+  return byDeclaredSources(sites, knowledge);
 }
 
 /**
- * Order by the number of sources fmhy says each site carries. It is the one breadth signal that costs
- * nothing to obtain — the list states it next to the link — and it puts the sites that actually
- * aggregate many providers in front of the ones with three.
+ * Order by breadth and by evidence. fmhy states how many sources each site carries, which is the one
+ * breadth signal that costs nothing — but decoding the top five by that count showed the broadest sites
+ * are often the least searchable: VylaTube renders its results as divs with no links, Aloso has no
+ * search box, ev01.ws returns nothing readable. So a site that has answered a search before comes first,
+ * and the declared count orders the rest.
  */
-function byDeclaredSources(sites: Frontside[]): Frontside[] {
-  return [...sites].sort((a, b) => (b.sources ?? 0) - (a.sources ?? 0));
+function byDeclaredSources(sites: Frontside[], knowledge: SiteKnowledge | null): Frontside[] {
+  const stats = knowledge?.stats ?? {};
+  const listed = (domain: string) => stats[domain]?.listed ?? 0;
+  return [...sites].sort(
+    (a, b) => listed(b.domain) - listed(a.domain) || (b.sources ?? 0) - (a.sources ?? 0),
+  );
 }
 
 /** Drops the cache so the next search re-checks fmhy. */

@@ -141,6 +141,32 @@ message bridge is main-frame only). So VixSrc works for a person and not for the
 reaching it needs the embed loaded with a `Referer` header (`WebView source={{ uri, headers }}`), which
 the hidden browser does not currently do.
 
+## Decoding the five broadest sources (and what it taught)
+
+fmhy prints a source count next to each entry, so the broadest five were probed for *how you give up a
+title* — the thing that decides whether a site is usable at all:
+
+| Site | Declared | Search box | Results readable? | Verdict |
+| --- | --- | --- | --- | --- |
+| `yt.vyla.cc` (VylaTube) | 66 | yes | **no anchors** — but tiles click | clicking a tile opens `#/watch/tv/326/1/1`, so the id is recoverable |
+| `download.duafile.com` (DuaFile) | 57 | yes | opens `browse?q=…` | a download browser, not a player |
+| `ev01.ws` (Ev01) | 54 | yes | **nothing** — no anchors, no tiles | unreadable |
+| `watchorbit.me` (WatchOrbit) | 51 | yes | anchors, but trending won | search unreliable |
+| `aloso.vercel.app` (Aloso) | 46 | **no** | 10 anchors, none matching | unusable |
+
+Two lessons, both now in the code:
+
+1. **Breadth is not searchability.** The sites with the most sources were the least searchable, so the
+   ordering is evidence first (`listed` count — how often a site has answered a search) and declared
+   breadth second. Ranking by breadth alone put the five above in the first slots and returned nothing.
+2. **A substring match is not a match.** The probe accepted `watchorbit.me/movie/the-shawshank-redemption-278`
+   as a hit for "red dwarf", because "red" is inside "redemption". `titleMatches()` now matches whole
+   words, so a film whose slug merely contains a query word is not returned as a result.
+
+VylaTube remains the one broad source worth a click-based reader: its tiles are divs with no `href`, but
+clicking one navigates to a hash route that carries the TMDB id, which is exactly what the provider pass
+needs. That is the next piece of decoding rather than another ranking tweak.
+
 ## The patterns worth automating
 
 1. **Providers beat aggregators.** The aggregators in the fmhy list embed one of a handful of players,

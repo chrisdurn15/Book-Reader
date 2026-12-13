@@ -280,13 +280,13 @@ export function episodeLabel(url: string, index: number): string {
 }
 
 // A frontside that ignores the query still renders its trending grid, which is how "red dwarf" came
-// back as The Mentalist and Loki. A result card is only accepted when its title contains a query word.
+// back as The Mentalist and Loki. A result card is only accepted when its title contains a query word —
+// as a whole word: a substring match accepted "The Shawshank Redemption" for "red".
 export function titleMatches(title: string, query: string): boolean {
-  const words = query.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-  const wanted = words.filter((w) => w.length >= 3);
-  if (wanted.length === 0) return true;
-  const hay = title.toLowerCase();
-  return wanted.some((w) => hay.includes(w));
+  const words = (query.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => w.length >= 3);
+  if (words.length === 0) return true;
+  const hay = String(title ?? '').toLowerCase();
+  return words.some((w) => new RegExp('(^|[^a-z0-9])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-z0-9]|$)').test(hay));
 }
 
 // Episode links carry their numbering in several shapes across these sites: "?season=2&episode=5",

@@ -135,10 +135,34 @@ export function parseFmhySources(html: string): Frontside[] {
       const host = hostOfUrl(href);
       if (!host || seenHost.has(host) || isBlockedHost(host)) continue;
       seenHost.add(host);
-      found.push({ name: text || host, domain: host, searchPath: '/search/?q=' });
+      // Mirror anchors are labelled "2", "3", "4" — a number is not a name, and an app that says
+      // "2: timed out" tells nobody anything. Fall back to the domain.
+      const named = text.replace(/\s+/g, ' ').trim();
+      const usable = named.length >= 3 && !/^\d+$/.test(named);
+      found.push({ name: usable ? named : host, domain: host, searchPath: '/search/?q=' });
     }
   }
   return found;
+}
+
+// A site's mirrors share a label: hydrahd.app, hydrahd.com and hydrahd.info are one site three times.
+// Searching three of them is searching one site, which is what made a search return nothing.
+export function siteFamily(domain: string): string {
+  const parts = String(domain ?? '').toLowerCase().split('.').filter(Boolean);
+  return parts.length <= 2 ? parts[0] ?? domain : parts.slice(0, -1).join('.');
+}
+
+/** One site per family, keeping the order it was given (which is the rank order). */
+export function onePerFamily(sites: Frontside[]): Frontside[] {
+  const seen = new Set<string>();
+  const out: Frontside[] = [];
+  for (const site of sites) {
+    const family = siteFamily(site.domain);
+    if (seen.has(family)) continue;
+    seen.add(family);
+    out.push(site);
+  }
+  return out;
 }
 
 // The seasons a show page *advertises*, which is the honest yardstick for "complete": almost every one

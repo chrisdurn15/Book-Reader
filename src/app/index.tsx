@@ -1462,6 +1462,14 @@ const ALLOWED_HOSTS = [
   'booksdl.lc', 'booksdl.org',
   '1lib.fr', 'z-lib.io', 'z-library.ec', 'z-library.sk',
 ];
+// A book keeps the extension of the file it actually is; LibGen lists mobi/azw3/fb2/djvu too, and
+// saving one of those as .pdf was what made a good download look corrupt.
+const BOOK_EXTENSIONS = ['epub', 'pdf', 'mobi', 'azw3', 'azw', 'fb2', 'djvu', 'cbz', 'cbr', 'txt'];
+function extensionFor(format?: string): string {
+  const f = (format ?? '').toLowerCase();
+  return '.' + (BOOK_EXTENSIONS.includes(f) ? f : 'pdf');
+}
+
 function allowedUrl(u: string): boolean {
   const m = u.match(/^https:\/\/([^\/:?#]+)/i);
   if (!m) return false;
@@ -2827,7 +2835,7 @@ export default function ReaderScreen() {
   async function downloadBook(r: SearchResult) {
     const cur = dl[r.key];
     if (cur && !cur.error && cur.pct < 100) return;
-    const ext = r.format === 'epub' ? '.epub' : '.pdf';
+    const ext = extensionFor(r.format);
     setDl((d) => ({ ...d, [r.key]: { pct: 0 } }));
 
     if (r.source === 'zlibrary' && zlibAuth) {
@@ -2891,14 +2899,21 @@ export default function ReaderScreen() {
         }
       });
       const res = await task.downloadAsync();
-      if (!res || res.status !== 200) {
+      if (!res || (res.status !== 200 && res.status !== 206)) {
         throw new Error('The site did not send the file (error ' + (res ? res.status : '?') + ').');
       }
 
-      // Check the first bytes of the saved file: base64 of "%PDF" starts "JVBER", of a zip/EPUB "UEsD".
-      const head = await FileSystem.readAsStringAsync(dest, { encoding: 'base64', position: 0, length: 6 });
-      const okHead = r.format === 'epub' ? head.startsWith('UEsD') : head.startsWith('JVBER');
-      if (!okHead) throw new Error(r.format === 'epub' ? 'The site sent something that is not an EPUB.' : 'The site sent something that is not a PDF.');
+      // EPUB and PDF are the two formats this app can open, so they are checked by their first bytes
+      // (base64 of "%PDF" starts "JVBER", of a zip/EPUB "UEsD"). Anything else keeps its own extension.
+      if (r.format === 'epub' || r.format === 'pdf' || !r.format) {
+        const head = await FileSystem.readAsStringAsync(dest, { encoding: 'base64', position: 0, length: 6 });
+        const okHead = r.format === 'epub' ? head.startsWith('UEsD') : head.startsWith('JVBER');
+        if (!okHead) {
+          throw new Error(
+            r.format === 'epub' ? 'The site sent something that is not an EPUB.' : 'The site sent something that is not a PDF.',
+          );
+        }
+      }
 
       const src = SOURCES.find((x) => x.key === r.source);
       await saveLibrary([
@@ -3151,9 +3166,7 @@ export default function ReaderScreen() {
         <View style={styles.cardTop}>
           {r.cover ? (
             <Image source={{ uri: r.cover }} style={[styles.cover, { backgroundColor: theme.bg }]} resizeMode="cover" />
-          ) : (
-            <View style={[styles.cover, { backgroundColor: theme.bg }]} />
-          )}
+          ) : null}
           <View style={{ flex: 1 }}>
             <Text numberOfLines={open ? 6 : 2} style={{ color: theme.text, fontFamily, fontSize: 16, fontWeight: '700' }}>
               {r.title}

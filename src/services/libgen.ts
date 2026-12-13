@@ -18,8 +18,13 @@
  * The `key=` anchor is matched by pattern on purpose: those landing pages also link to ads and
  * sponsors, and "the first link on the page" is often one of them.
  */
-import { getRandomUserAgent } from '../constants/network';
 import { LIBGEN_MIRRORS } from '../constants/mirrors';
+
+// LibGen answers some user agents with a ~640 B stub instead of the page, which is why the search used
+// to report "short page, no rows" at random. One realistic desktop Chrome agent is used for every
+// request to this site, and it is the one measured working.
+const LIBGEN_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 export type LibgenRow = {
   md5: string;
@@ -165,6 +170,34 @@ export function parseLibgenTable(html: string, mirror: string): LibgenRow[] {
   return rows;
 }
 
+/** HEAD only: follows the redirect to the file's CDN without transferring the file. */
+async function fetchHead(
+  url: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; status: number; finalUrl: string; contentType: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort);
+  try {
+    const res = await fetch(url, {
+      method: 'HEAD',
+      headers: { 'User-Agent': LIBGEN_UA, Accept: '*/*' },
+      signal: controller.signal,
+    });
+    return {
+      ok: res.ok,
+      status: res.status,
+      finalUrl: res.url || url,
+      contentType: (res.headers.get('content-type') ?? '').toLowerCase(),
+    };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 async function fetchText(url: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -173,7 +206,7 @@ async function fetchText(url: string, timeoutMs: number, signal?: AbortSignal): 
   try {
     const res = await fetch(url, {
       headers: {
-        'User-Agent': getRandomUserAgent(),
+        'User-Agent': LIBGEN_UA,
         Accept: 'text/html,application/xhtml+xml',
         'Accept-Language': 'en-US,en;q=0.9',
       },
@@ -250,9 +283,13 @@ export async function searchLibgenRows(
 /**
  * Resolve a downloadable file URL for one md5.
  *
- * Returns the final URL (usually on `cdnN.booksdl.lc`) — the thing that can be handed to a
- * downloader. Throws when the landing page has no `key=` link, when the keyed URL refuses, or when
- * what comes back is HTML rather than a file.
+ * Reads only the small `/get.php?md5=` landing page and returns the `key=` link from it, made
+ * absolute. The downloader streams that URL to disk and follows its redirect to the CDN.
+ *
+ * **Never fetch the file here.** An earlier version "verified" the keyed URL with a ranged fetch;
+ * React Native's fetch buffers the whole body, and these CDNs ignore `Range`, so resolving a book
+ * meant pulling tens or hundreds of megabytes into JS memory for nothing — which the phone answered
+ * by killing the app. The downloaded file's first bytes are checked after the fact instead.
  *
  * The `key=` token is minted per page view and the CDN in front of it answers `502` often enough to
  * matter, so a failure re-fetches the landing page once for a fresh key before giving up.
@@ -285,23 +322,36 @@ async function resolveOnce(mirror: string, md5: string, timeoutMs: number): Prom
     html.match(/href="([^"]*[?&](?:amp;)?key=[^"]+)"/i)?.[1];
   if (!keyHref) throw new Error(`${mirror}: the file page had no key link`);
 
-  const keyed = new URL(keyHref.replace(/&amp;/g, '&'), landing).toString();
+  const keyed = absoluteUrl(keyHref.replace(/&amp;/g, '&'), landing);
 
-  // The keyed URL answers 206 to a ranged request and redirects to the file. One KiB is enough to
-  // see the file's magic bytes; the redirect's final URL is what the downloader should use.
-  const res = await fetch(keyed, {
-    headers: {
-      'User-Agent': getRandomUserAgent(),
-      Accept: '*/*',
-      Range: 'bytes=0-1023',
-    },
-  });
-  if (!res.ok && res.status !== 206) throw new Error(`${mirror}: keyed URL answered ${res.status}`);
-
-  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-  if (contentType.includes('text/html')) {
-    throw new Error(`${mirror}: keyed URL returned a page, not a file`);
+  // A HEAD costs nothing and follows the redirect to `cdnN.booksdl.lc`, which is the URL the
+  // downloader wants. A page instead of a file means this key landed on an interstitial, so the
+  // caller moves on (and the retry asks for a fresh key).
+  const head = await fetchHead(keyed, timeoutMs).catch(() => null);
+  if (head) {
+    if (!head.ok) throw new Error(`${mirror}: the file link answered ${head.status}`);
+    if (head.contentType.includes('text/html')) throw new Error(`${mirror}: the file link returned a page`);
+    if (head.finalUrl && head.finalUrl !== keyed) return head.finalUrl;
   }
 
-  return res.url || keyed;
+  // No HEAD answer, or no redirect: the keyed URL itself serves the file, so hand it over anyway.
+  return keyed;
+}
+
+/**
+ * Joins a link from the landing page to an absolute URL.
+ *
+ * Written by hand because React Native's `URL` polyfill is partial (it trims the base's trailing
+ * slash and has never fully resolved relative paths), and the link on this page is relative with no
+ * leading slash: `get.php?md5=<md5>&key=<KEY>`.
+ */
+function absoluteUrl(href: string, pageUrl: string): string {
+  const h = href.trim();
+  if (/^https?:\/\//i.test(h)) return h;
+  const origin = (pageUrl.match(/^(https?:\/\/[^/?#]+)/i) ?? [])[1];
+  if (!origin) throw new Error('no origin to resolve against');
+  if (h.startsWith('//')) return 'https:' + h;
+  if (h.startsWith('/')) return origin + h;
+  // The landing page is <origin>/get.php?md5=…, so a bare "get.php?…" belongs at the origin root.
+  return origin + '/' + h;
 }

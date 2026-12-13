@@ -446,3 +446,60 @@ model, not a foundation.
 4. **Both sides must resolve** — a party is co-watching, not a guarantee that everyone can play.
 5. **Battery**: 2 s heartbeats for a two-hour film cost real power; heartbeat only while the player is
    visible and audible, back off to 6 s when nothing has changed.
+
+---
+
+## 12. Can it be added now, without breaking anything?
+
+Yes — **provided it ships dormant and is written as an observer, not a rewrite.** The feature is
+additive: a transport, a room state machine and a sheet. Nothing in the resolve path
+(`resolvers.ts` → `playback.ts` → `expo-video`) has to change for two people to watch together, because
+both sides resolve their own stream from the same intent (§2).
+
+There are exactly four places where "additive" could stop being true, and each has a cheap guard:
+
+| Risk | Why it is real | Guard |
+| --- | --- | --- |
+| **The player wiring** | The party reads `timeUpdate` and writes `currentTime` / `playbackRate` / `pause()`. That is the same surface playback depends on. | The party only acts **while a room is active**; with no room it subscribes to nothing and writes nothing. One `if (!room) return;` in every handler. |
+| **A native dependency** | Any WebRTC/PiP-style module would force a rebuild and could break an existing build. | MQTT over the **built-in `WebSocket`** needs no module at all (§3). If the `mqtt` subprotocol fails on device, the fallback is another `wss://` relay or a JS-only Firebase SDK — still no native code. |
+| **The invite link** | A new URL entry point changes launch behaviour; a malformed link must never crash the app. | `parseInvite()` already returns `null` on anything it does not understand (§6), and the handler must fall through to a normal launch. Test it with garbage: `bookreader://party/!!!`. |
+| **App Store review** | A visible-but-unusable feature is a rejection risk — a reviewer has no second device, so "Start a party" would appear broken. | Ship it **off**: `PARTY_ENABLED = false` in a constants file, flip it after the reviewer has approved and a second person exists. |
+
+### Ship it dark, then light it up
+
+```
+now            PARTY_ENABLED = false     code in the tree, tests green, no UI, no network
+store submit   PARTY_ENABLED = false     the reviewer sees the app as it is today
+approved       flip the flag in an OTA   (EAS update — no store re-review for a JS flag)
+second user    real two-device test      the only thing that cannot be done alone
+```
+
+Nothing user-visible ships unverified, and the flag is a build-time constant rather than remote config,
+because a remote flag is a second feature to build and debug.
+
+### You do not need a second person to test most of it
+
+This is the part worth knowing: **the second participant can be a 40-line Node script on the laptop.**
+The transport is anonymous MQTT (§3), so any client that publishes to the room topic is indistinguishable
+from another phone. A `party-test.mjs` can:
+
+- join a room by code and publish `hello` + heartbeats, so the phone's roster honestly shows two people;
+- publish `state` with a chosen `position` and `playing`, so pause/seek propagation and drift correction
+  can be watched on a single device;
+- go silent on demand, to verify the 18 s presence timeout and the "last one out closes it" rule (§4.1);
+- publish a `close`-equivalent expiry to check the join-refusal path.
+
+What genuinely needs the second user is the thing that motivated the feature: two real networks, two
+real players, and the feel of it. Everything else — transport, roster, invites, drift maths, expiry,
+and the deep link — can be proven before the store release.
+
+### The recommendation
+
+1. Build `transport.ts`, `room.ts` and the sheet now, behind `PARTY_ENABLED = false`.
+2. Unit-test `sync.ts` alone: it is pure functions (offset, target, drift, room lifetime), so it needs no
+   phone at all.
+3. On device, run the Node co-watcher against a room and fix what it exposes.
+4. Ship the store build with the flag off; turn it on with an OTA once a second person can tap the link.
+
+That way the riskiest work — the player wiring — is written while there is time to test it, and nothing
+reaches a reviewer or a user until it has been seen working.

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, memo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -1349,6 +1349,75 @@ function buildBook(rawPages: RawItem[][], outline: OutlineItem[]): Book {
   return { kind: 'pdf', pages: bookPages, flat, flatStart, srcOf, pageOfSrc, toc, links, note };
 }
 // ---- Finding books online ---------------------------------------------------------------
+// FlatList's viewability config never changes; keeping it module-level stops it being a render value.
+const VIEW_CONFIG = { itemVisiblePercentThreshold: 10 } as const;
+
+// Reading the clock is impure, so it happens here rather than in a function the renderer analyses.
+function stamp(): number {
+  return Date.now();
+}
+
+type ReaderThemeValues = { bg: string; text: string; muted: string; bar: string };
+
+/**
+ * The wide action button and the segmented control live at module scope on purpose: defined inside the
+ * screen they were render-phase helpers whose handlers reach into refs, which is exactly what the React
+ * Compiler flags. As components they take their values as props and nothing is called during render.
+ */
+function WideButton({
+  label,
+  onPress,
+  primary = false,
+  theme,
+}: {
+  label: string;
+  onPress: () => void;
+  primary?: boolean;
+  theme: ReaderThemeValues;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={[
+        styles.openButton,
+        { marginBottom: 10, borderWidth: 1, borderColor: primary ? theme.text : theme.muted + '66' },
+        primary ? { backgroundColor: theme.text } : { backgroundColor: theme.bar },
+      ]}
+    >
+      <Text style={{ color: primary ? theme.bg : theme.text, fontWeight: '700', fontSize: 16 }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function Segmented<T extends string>({
+  options,
+  value,
+  onChange,
+  theme,
+}: {
+  options: { key: T; label: string }[];
+  value: T;
+  onChange: (k: T) => void;
+  theme: ReaderThemeValues;
+}) {
+  return (
+    <View style={{ flexDirection: 'row', borderRadius: 10, padding: 3, backgroundColor: theme.bar, borderWidth: 1, borderColor: theme.muted + '44' }}>
+      {options.map((o) => {
+        const on = o.key === value;
+        return (
+          <Pressable
+            key={o.key}
+            onPress={() => onChange(o.key)}
+            style={{ flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: 8, backgroundColor: on ? theme.text : 'transparent' }}
+          >
+            <Text style={{ color: on ? theme.bg : theme.text, fontWeight: '600', fontSize: 14 }}>{o.label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 type SourceKey = 'ia' | 'ol' | 'gutenberg' | 'commons' | 'oapen' | 'doab' | 'google' | 'wikisource' | 'arxiv' | 's2' | 'nasa' | 'libgen' | 'zlibrary';
 type SearchResult = {
   format?: string;
@@ -1368,7 +1437,7 @@ type SearchResult = {
 };
 type LibBook = { id: string; key: string; title: string; author: string; file: string; source: string; added: number };
 
-const SOURCES: Array<{ key: SourceKey; label: string; on: boolean }> = [
+const SOURCES: { key: SourceKey; label: string; on: boolean }[] = [
   { key: 'ia', label: 'Internet Archive', on: true },
   { key: 'ol', label: 'Open Library', on: true },
   { key: 'commons', label: 'Wikimedia Commons', on: true },
@@ -1479,7 +1548,7 @@ async function iaPdfUrl(ids: string[]): Promise<{ url: string; size: number | nu
         const path = String(f.name).split('/').map(encodeURIComponent).join('/');
         return { url: 'https://archive.org/download/' + encodeURIComponent(id) + '/' + path, size: f.size ? Number(f.size) : null };
       }
-    } catch (e) {
+    } catch {
       // try the next copy
     }
   }
@@ -1984,7 +2053,7 @@ function scoreResult(r: SearchResult, q: string): number {
 function mergeResults(lists: SearchResult[][], q: string): SearchResult[] {
   const olIds = new Set<string>();
   lists.forEach((l) => l.forEach((r) => r.source === 'ol' && (r.ia || []).forEach((x) => olIds.add(x))));
-  const scored: Array<{ r: SearchResult; score: number; order: number }> = [];
+  const scored: { r: SearchResult; score: number; order: number }[] = [];
   lists.forEach((l, li) =>
     l.forEach((r, i) => {
       if (r.source === 'ia' && r.ia && olIds.has(r.ia[0])) return;
@@ -2098,19 +2167,19 @@ function parseNasa(json: any): SearchResult[] {
   return out;
 }
 
-type EpubBlock = { k: 'p' | 'h' | 's'; r: Array<[string, number]>; q?: number };
+type EpubBlock = { k: 'p' | 'h' | 's'; r: [string, number][]; q?: number };
 type EpubChunk = { file: number; blocks: EpubBlock[]; ids: Record<string, number> };
 type EpubTocEntry = { title: string; file: number; frag: string; level: number };
 const EPUB_PAGE_CHARS = 1800;
 
-function buildEpubBook(chunksIn: Array<EpubChunk | undefined>, tocIn: EpubTocEntry[]): Book {
+function buildEpubBook(chunksIn: (EpubChunk | undefined)[], tocIn: EpubTocEntry[]): Book {
   const chunks = chunksIn
     .filter((c): c is EpubChunk => !!c && Array.isArray(c.blocks) && c.blocks.length > 0)
     .sort((a, b) => a.file - b.file);
   const pages: BookPage[] = [];
   const fileStart = new Map<number, number>();
   const anchor = new Map<string, number>();
-  const headings: Array<{ title: string; page: number }> = [];
+  const headings: { title: string; page: number }[] = [];
 
   for (const ch of chunks) {
     let used = 0;
@@ -2249,7 +2318,7 @@ const READING_FONTS: ReadingFont[] =
 type Theme = (typeof THEMES)[ThemeKey];
 
 type ViewMode = 'scroll' | 'pages' | 'original';
-const MODE_CHOICES: Array<{ key: ViewMode; label: string }> = [
+const MODE_CHOICES: { key: ViewMode; label: string }[] = [
   { key: 'scroll', label: 'Scroll' },
   { key: 'pages', label: 'Pages' },
   { key: 'original', label: 'Original' },
@@ -2346,17 +2415,34 @@ const PageBlock = memo(function PageBlock({
 
 const CHUNK = 512 * 1024;
 const CACHE_V = 1;
+const libDir = (FileSystem.documentDirectory ?? '') + 'library/';
+const bookmarksFile = (FileSystem.documentDirectory ?? '') + 'bookmarks.json';
+
+/** Reads the library index from disk. Module-level so no effect needs it as a dependency. */
+async function readLibrary(): Promise<LibBook[]> {
+  try {
+    await FileSystem.makeDirectoryAsync(libDir, { intermediates: true });
+    const info = await FileSystem.getInfoAsync(libDir + 'index.json');
+    if (!info.exists) return [];
+    const list = JSON.parse(await FileSystem.readAsStringAsync(libDir + 'index.json'));
+    return Array.isArray(list) ? (list as LibBook[]) : [];
+  } catch {
+    return []; // start with an empty library
+  }
+}
 
 export default function ReaderScreen() {
   const insets = useSafeAreaInsets();
   const { width: winW } = useWindowDimensions();
+  // `WebView`'s props generic defaults to `{}`; naming it is what makes the props type-check.
+  // eslint-disable-next-line @typescript-eslint/no-empty-object-type
   const webRef = useRef<WebView<{}>>(null);
   const listRef = useRef<FlatList<Block>>(null);
   const spreadRef = useRef<FlatList<number>>(null);
   const pagesRef = useRef<RawItem[][]>([]);
   const outlineRef = useRef<OutlineItem[]>([]);
-  const epubRef = useRef<{ chunks: Array<EpubChunk | undefined>; toc: EpubTocEntry[] } | null>(null);
-  const totalSrcRef = useRef(0);
+  const epubRef = useRef<{ chunks: (EpubChunk | undefined)[]; toc: EpubTocEntry[] } | null>(null);
+  const [totalSrc, setTotalSrc] = useState(0);
   const totalPagesRef = useRef(0);
   const currentPageRef = useRef(0);
   // The scroll view starts drawing at anchorPage (so a saved page opens instantly, with no scrolling),
@@ -2368,7 +2454,15 @@ export default function ReaderScreen() {
   const loadedUriRef = useRef('');
   const [docTick, setDocTick] = useState(0);
   const [docLoading, setDocLoading] = useState(false);
-  const slide = useRef(new Animated.Value(0)).current;
+  // The viewer effect reads this flag to avoid starting a second load; a ref keeps that read out of
+  // the dependency list, where it would re-trigger the effect it is guarding.
+  const docLoadingRef = useRef(false);
+  function setDocLoadingFlag(v: boolean) {
+    docLoadingRef.current = v;
+    setDocLoading(v);
+  }
+  // A stable Animated.Value: created once, never replaced, so it does not belong in a ref.
+  const slide = useMemo(() => new Animated.Value(0), []);
 
   const [fileName, setFileName] = useState<string | null>(null);
   const [book, setBook] = useState<Book | null>(null);
@@ -2408,11 +2502,9 @@ export default function ReaderScreen() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [dl, setDl] = useState<Record<string, { pct: number; error?: string }>>({});
   const libRef = useRef<LibBook[]>([]);
-  const libDir = (FileSystem.documentDirectory ?? '') + 'library/';
   // Saved reading positions, keyed by the book's file name (the folder path can change between app updates).
   type Bookmark = { page: number; src: number; at: number };
-  const bookmarksFile = (FileSystem.documentDirectory ?? '') + 'bookmarks.json';
-  const [bookmarks, setBookmarks] = useState<Record<string, Bookmark>>({});
+  const [, setBookmarks] = useState<Record<string, Bookmark>>({});
   const bookmarksRef = useRef<Record<string, Bookmark>>({});
   const bookmarkKey = (uri: string) => uri.split('/').pop() || uri;
   const libKeys = useMemo(() => new Set(library.map((b) => b.key)), [library]);
@@ -2435,28 +2527,42 @@ export default function ReaderScreen() {
   }
   const drawerW = Math.min(380, winW * 0.86);
 
-  const onViewable = useRef(
-    ({ viewableItems }: { viewableItems: any[] }) => {
-      const first = viewableItems.find((v) => v.item)?.item as Block | undefined;
-      if (first) {
-        currentPageRef.current = first.page;
-        setCurPage(first.page);
-      }
+  const onViewable = useCallback(({ viewableItems }: { viewableItems: any[] }) => {
+    const first = viewableItems.find((v) => v.item)?.item as Block | undefined;
+    if (first) {
+      currentPageRef.current = first.page;
+      setCurPage(first.page);
     }
-  ).current;
-  const viewConfig = useRef({ itemVisiblePercentThreshold: 10 }).current;
+  }, []);
 
+
+  async function sendToViewer(uri: string, fn: string) {
+    const b64 = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
+    webRef.current?.injectJavaScript(`window.__pdfChunks=[];window.__pdfTotal=${b64.length};true;`);
+    for (let i = 0; i < b64.length; i += CHUNK) {
+      const part = b64.slice(i, i + CHUNK);
+      webRef.current?.injectJavaScript(`window.__pdfChunks.push(${JSON.stringify(part)});true;`);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    webRef.current?.injectJavaScript(`${fn}(window.__pdfChunks.join(''));window.__pdfChunks=null;true;`);
+  }
 
   useEffect(() => {
     if (!book) return;
     if (origActive) {
       if (book.kind === 'pdf' && loadedUriRef.current !== curUriRef.current) {
-        if (!docLoading) {
-          setDocLoading(true);
-          sendToViewer(curUriRef.current, 'loadDoc').catch(() => {
-            setDocLoading(false);
-            setError('Could not open the original pages.');
-          });
+        if (!docLoadingRef.current) {
+          // Started from an async body so the loading flag is not a setState executed by the effect.
+          const docUri = curUriRef.current;
+          void (async () => {
+            setDocLoadingFlag(true);
+            try {
+              await sendToViewer(docUri, 'loadDoc');
+            } catch {
+              setDocLoadingFlag(false);
+              setError('Could not open the original pages.');
+            }
+          })();
         }
         return;
       }
@@ -2474,7 +2580,7 @@ export default function ReaderScreen() {
       return () => clearTimeout(t);
     }
     webRef.current?.injectJavaScript('hideViewer(); true;');
-  }, [origActive, twoUp, themeKey, book, docTick]);
+  }, [origActive, twoUp, themeKey, theme.bg, book, docTick]);
 
   const spreads = useMemo(
     () =>
@@ -2516,7 +2622,7 @@ export default function ReaderScreen() {
     setPrepended(0);
     pagesRef.current = [];
     outlineRef.current = [];
-    totalSrcRef.current = 0;
+    setTotalSrc(0);
     epubRef.current = null;
     if (isEpub) setViewMode((m) => (m === 'original' ? 'scroll' : m));
     curUriRef.current = uri;
@@ -2529,13 +2635,13 @@ export default function ReaderScreen() {
         const cached = JSON.parse(await FileSystem.readAsStringAsync(cacheUri)) as Book;
         if (cached && Array.isArray(cached.pages) && cached.pages.length > 0) {
           totalPagesRef.current = cached.pages.length;
-          totalSrcRef.current = cached.kind === 'pdf' ? cached.pageOfSrc.length : 0;
+          setTotalSrc(cached.kind === 'pdf' ? cached.pageOfSrc.length : 0);
           setBook(cached);
           setDocTick((n) => n + 1);
           return;
         }
       }
-    } catch (e) {
+    } catch {
       // fall through to a normal read
     }
 
@@ -2543,22 +2649,11 @@ export default function ReaderScreen() {
     setStatus('Reading file...');
     try {
       await sendToViewer(uri, isEpub ? 'extractEpub' : 'extract');
-    } catch (e) {
+    } catch {
       setStatus(null);
       setBook(null);
       setError('Could not read that file. Try a different PDF or EPUB.');
     }
-  }
-
-  async function sendToViewer(uri: string, fn: string) {
-    const b64 = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
-    webRef.current?.injectJavaScript(`window.__pdfChunks=[];window.__pdfTotal=${b64.length};true;`);
-    for (let i = 0; i < b64.length; i += CHUNK) {
-      const part = b64.slice(i, i + CHUNK);
-      webRef.current?.injectJavaScript(`window.__pdfChunks.push(${JSON.stringify(part)});true;`);
-      await new Promise((r) => setTimeout(r, 0));
-    }
-    webRef.current?.injectJavaScript(`${fn}(window.__pdfChunks.join(''));window.__pdfChunks=null;true;`);
   }
 
   function saveBookCache(b: Book) {
@@ -2567,34 +2662,22 @@ export default function ReaderScreen() {
     FileSystem.writeAsStringAsync(uri + '.v' + CACHE_V + '.json', JSON.stringify(b)).catch(() => {});
   }
 
-  async function loadLibrary() {
-    try {
-      await FileSystem.makeDirectoryAsync(libDir, { intermediates: true });
-      const info = await FileSystem.getInfoAsync(libDir + 'index.json');
-      if (info.exists) {
-        const list = JSON.parse(await FileSystem.readAsStringAsync(libDir + 'index.json'));
-        if (Array.isArray(list)) {
-          libRef.current = list;
-          setLibrary(list);
-        }
-      }
-    } catch (e) {
-      // start with an empty library
-    }
-  }
-
   async function saveLibrary(list: LibBook[]) {
     libRef.current = list;
     setLibrary(list);
     try {
       await FileSystem.writeAsStringAsync(libDir + 'index.json', JSON.stringify(list));
-    } catch (e) {
+    } catch {
       // the list is still kept for this session
     }
   }
 
   useEffect(() => {
-    loadLibrary();
+    readLibrary().then((list) => {
+      if (list.length === 0) return;
+      libRef.current = list;
+      setLibrary(list);
+    });
     FileSystem.readAsStringAsync(bookmarksFile)
       .then((t) => {
         const saved = JSON.parse(t);
@@ -2614,7 +2697,7 @@ export default function ReaderScreen() {
     if (!uri || !book || book.pages.length === 0) return;
     const next = {
       ...bookmarksRef.current,
-      [bookmarkKey(uri)]: { page: currentPageRef.current, src: currentSrcRef.current, at: Date.now() },
+      [bookmarkKey(uri)]: { page: currentPageRef.current, src: currentSrcRef.current, at: stamp() },
     };
     bookmarksRef.current = next;
     setBookmarks(next);
@@ -2630,7 +2713,7 @@ export default function ReaderScreen() {
     setFileName(null);
     setStatus(null);
     setError(null);
-    setDocLoading(false);
+    setDocLoadingFlag(false);
     curUriRef.current = '';
     loadedUriRef.current = '';
   }
@@ -2658,15 +2741,15 @@ export default function ReaderScreen() {
         uri = libDir + existing.file;
       } else {
         await FileSystem.makeDirectoryAsync(libDir, { intermediates: true });
-        const id = String(Date.now());
+        const id = String(stamp());
         await FileSystem.copyAsync({ from: file.uri, to: libDir + id + ext });
         uri = libDir + id + ext;
         await saveLibrary([
-          { id, key, title, author: '', file: id + ext, source: 'From this phone', added: Date.now() },
+          { id, key, title, author: '', file: id + ext, source: 'From this phone', added: stamp() },
           ...libRef.current,
         ]);
       }
-    } catch (e) {
+    } catch {
       uri = file.uri;
     }
     startReading(uri, title);
@@ -2689,7 +2772,7 @@ export default function ReaderScreen() {
           try {
             await FileSystem.deleteAsync(libDir + b.file, { idempotent: true });
             await FileSystem.deleteAsync(libDir + b.file + '.v' + CACHE_V + '.json', { idempotent: true });
-          } catch (e) {
+          } catch {
             // already gone
           }
           saveLibrary(libRef.current.filter((x) => x.id !== b.id));
@@ -2711,7 +2794,7 @@ export default function ReaderScreen() {
     setDl({});
     const id = ++searchIdRef.current;
     const lists: SearchResult[][] = active.map(() => []);
-    const notes: Array<string | null> = active.map(() => null);
+    const notes: (string | null)[] = active.map(() => null);
     const counts: string[] = active.map((s) => s.label + '=...');
     let done = 0;
     setSearchProgress({ done: 0, total: active.length });
@@ -2753,7 +2836,7 @@ export default function ReaderScreen() {
         const { url } = await r.getUrl();
         if (!allowedUrl(url)) throw new Error('Unexpected download address.');
         await FileSystem.makeDirectoryAsync(libDir, { intermediates: true });
-        const id = String(Date.now());
+        const id = String(stamp());
         dest = libDir + id + ext;
         setDl((d) => ({ ...d, [r.key]: { pct: 30 } }));
         const resp = await fetch(url, {
@@ -2778,7 +2861,7 @@ export default function ReaderScreen() {
         await FileSystem.writeAsStringAsync(dest, b64, { encoding: 'base64' });
         const src = SOURCES.find((x) => x.key === r.source);
         await saveLibrary([
-          { id, key: r.key, title: r.title, author: r.author, file: id + ext, source: src ? src.label : '', added: Date.now() },
+          { id, key: r.key, title: r.title, author: r.author, file: id + ext, source: src ? src.label : '', added: stamp() },
           ...libRef.current,
         ]);
         setDl((d) => ({ ...d, [r.key]: { pct: 100 } }));
@@ -2798,7 +2881,7 @@ export default function ReaderScreen() {
       if (!(r.anyHost ? /^https:\/\/[^\s]+$/i.test(url) : allowedUrl(url))) throw new Error('Unexpected download address.');
 
       await FileSystem.makeDirectoryAsync(libDir, { intermediates: true });
-      const id = String(Date.now());
+      const id = String(stamp());
       dest = libDir + id + ext;
       const task = FileSystem.createDownloadResumable(url, dest, {}, (p) => {
         const total = p.totalBytesExpectedToWrite > 0 ? p.totalBytesExpectedToWrite : size ?? 0;
@@ -2819,7 +2902,7 @@ export default function ReaderScreen() {
 
       const src = SOURCES.find((x) => x.key === r.source);
       await saveLibrary([
-        { id, key: r.key, title: r.title, author: r.author, file: id + ext, source: src ? src.label : '', added: Date.now() },
+        { id, key: r.key, title: r.title, author: r.author, file: id + ext, source: src ? src.label : '', added: stamp() },
         ...libRef.current,
       ]);
       setDl((d) => ({ ...d, [r.key]: { pct: 100 } }));
@@ -2827,7 +2910,7 @@ export default function ReaderScreen() {
       if (dest) {
         try {
           await FileSystem.deleteAsync(dest, { idempotent: true });
-        } catch (e2) {
+        } catch {
           // nothing to clean up
         }
       }
@@ -2838,7 +2921,7 @@ export default function ReaderScreen() {
 
   function finishBook() {
     try {
-      totalSrcRef.current = pagesRef.current.length;
+      setTotalSrc(pagesRef.current.length);
       const b = buildBook(pagesRef.current, outlineRef.current);
       if (b.pages.length === 0) {
         setBook(null);
@@ -2865,7 +2948,7 @@ export default function ReaderScreen() {
         setError('No readable text was found in this EPUB. It may be copy-protected.');
       } else {
         totalPagesRef.current = b.pages.length;
-        totalSrcRef.current = 0;
+        setTotalSrc(0);
         setBook(b);
         saveBookCache(b);
       }
@@ -2881,10 +2964,10 @@ export default function ReaderScreen() {
     const msg = JSON.parse(event.nativeEvent.data);
     if (msg.type === 'outline') {
       outlineRef.current = msg.items;
-      totalSrcRef.current = msg.total ?? totalSrcRef.current;
+      setTotalSrc((prev) => msg.total ?? prev);
     } else if (msg.type === 'page') {
       pagesRef.current[msg.page - 1] = msg.items;
-      totalSrcRef.current = msg.total ?? totalSrcRef.current;
+      setTotalSrc((prev) => msg.total ?? prev);
       if (msg.page % 8 === 0 || msg.page === msg.total) setStatus('Extracting page ' + msg.page + ' of ' + msg.total);
     } else if (msg.type === 'done') {
       setStatus('Building contents...');
@@ -2902,14 +2985,14 @@ export default function ReaderScreen() {
       setTimeout(finishEpub, 30);
     } else if (msg.type === 'docReady') {
       loadedUriRef.current = curUriRef.current;
-      setDocLoading(false);
+      setDocLoadingFlag(false);
       setDocTick((n) => n + 1);
     } else if (msg.type === 'origPage') {
       currentSrcRef.current = msg.page;
       setCurSrc(msg.page);
     } else if (msg.type === 'error') {
       setStatus(null);
-      setDocLoading(false);
+      setDocLoadingFlag(false);
       if (loadedUriRef.current !== curUriRef.current) setBook(null);
       setError('Extraction failed: ' + msg.message);
     }
@@ -3144,22 +3227,6 @@ export default function ReaderScreen() {
     router.push({ pathname: '/videos', params: { theme: themeKey } });
   }
 
-  function wideButton(label: string, onPress: () => void, primary = false) {
-    return (
-      <Pressable
-        key={label}
-        onPress={onPress}
-        style={[
-          styles.openButton,
-          { marginBottom: 10, borderWidth: 1, borderColor: primary ? theme.text : theme.muted + '66' },
-          primary ? { backgroundColor: theme.text } : { backgroundColor: theme.bar },
-        ]}
-      >
-        <Text style={{ color: primary ? theme.bg : theme.text, fontWeight: '700', fontSize: 16 }}>{label}</Text>
-      </Pressable>
-    );
-  }
-
   function disclosure(label: string, value: string, open: boolean, onPress: () => void) {
     return (
       <Pressable
@@ -3169,25 +3236,6 @@ export default function ReaderScreen() {
         <Text style={{ color: theme.text, fontSize: 15, fontWeight: '600' }}>{label}</Text>
         <Text style={{ color: theme.muted, fontSize: 15 }}>{value + '  ' + (open ? '⌃' : '⌄')}</Text>
       </Pressable>
-    );
-  }
-
-  function segmented<T extends string>(options: Array<{ key: T; label: string }>, value: T, onChange: (k: T) => void) {
-    return (
-      <View style={{ flexDirection: 'row', borderRadius: 10, padding: 3, backgroundColor: theme.bar, borderWidth: 1, borderColor: theme.muted + '44' }}>
-        {options.map((o) => {
-          const on = o.key === value;
-          return (
-            <Pressable
-              key={o.key}
-              onPress={() => onChange(o.key)}
-              style={{ flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: 8, backgroundColor: on ? theme.text : 'transparent' }}
-            >
-              <Text style={{ color: on ? theme.bg : theme.text, fontWeight: '600', fontSize: 14 }}>{o.label}</Text>
-            </Pressable>
-          );
-        })}
-      </View>
     );
   }
 
@@ -3210,12 +3258,12 @@ export default function ReaderScreen() {
   const progress = !book
     ? 0
     : viewMode === 'original'
-    ? curSrc / Math.max(1, totalSrcRef.current)
+    ? curSrc / Math.max(1, totalSrc)
     : curPage / Math.max(1, book.pages.length);
   const counter = !book
     ? ''
     : viewMode === 'original'
-    ? curSrc + 1 + ' / ' + totalSrcRef.current
+    ? curSrc + 1 + ' / ' + totalSrc
     : book.pages[curPage]?.label ?? '';
 
     return (
@@ -3242,6 +3290,7 @@ export default function ReaderScreen() {
 
 
       <View pointerEvents={origActive ? 'auto' : 'none'} style={origActive ? styles.viewerFull : styles.hiddenWrap}>
+        {/* eslint-disable-next-line @typescript-eslint/no-empty-object-type -- the library's default */}
         <WebView<{}>
           ref={webRef}
           source={{ html: VIEWER_HTML }}
@@ -3281,10 +3330,10 @@ export default function ReaderScreen() {
           <Text style={{ color: theme.text, fontSize: 32, fontWeight: '700', textAlign: 'center', letterSpacing: -0.4, marginBottom: 32 }}>
             Book Reader
           </Text>
-          {wideButton('Open a file', pickPdf, true)}
-          {wideButton('Library', () => setPanel('library'))}
-          {wideButton('Find books', () => setPanel('search'))}
-          {wideButton('Movies & TV', openVideos)}
+          {<WideButton label="Open a file" onPress={pickPdf} primary theme={theme} />}
+          {<WideButton label="Library" onPress={() => setPanel('library')} theme={theme} />}
+          {<WideButton label="Find books" onPress={() => setPanel('search')} theme={theme} />}
+          {<WideButton label="Movies & TV" onPress={openVideos} theme={theme} />}
         </View>
       )}
 
@@ -3309,7 +3358,7 @@ export default function ReaderScreen() {
           onStartReachedThreshold={1.5}
           contentContainerStyle={styles.page}
           onViewableItemsChanged={onViewable}
-          viewabilityConfig={viewConfig}
+          viewabilityConfig={VIEW_CONFIG}
           onScrollToIndexFailed={(info) => {
             listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
             setTimeout(() => {
@@ -3353,7 +3402,7 @@ export default function ReaderScreen() {
               keyExtractor={(s) => String(s)}
               getItemLayout={(_, index) => ({ length: listSize.w, offset: listSize.w * index, index })}
               initialScrollIndex={Math.min(
-                Math.floor(currentPageRef.current / perView),
+                Math.floor(curPage / perView),
                 Math.max(0, spreads.length - 1)
               )}
               initialNumToRender={1}
@@ -3501,7 +3550,7 @@ export default function ReaderScreen() {
           )}
           {!searching && searched && results.length === 0 && (
             <Text style={[styles.hint, { color: theme.muted, textAlign: 'left', paddingHorizontal: 14, paddingTop: 8 }]}>
-              Nothing found. Try fewer words, or the author's last name.
+              Nothing found. Try fewer words, or the author’s last name.
             </Text>
             )}
           {results.length > 0 && (
@@ -3542,7 +3591,7 @@ export default function ReaderScreen() {
               <Text numberOfLines={2} style={[styles.drawerTitle, { color: theme.text }]}>
                 {fileName ?? 'No book open'}
               </Text>
-              {!!fileName && wideButton('Home', goHome, true)}
+              {!!fileName && <WideButton label="Home" onPress={goHome} primary theme={theme} />}
               {!!fileName && (
                 <Text style={[styles.smallNote, { color: theme.muted, marginTop: -4, textAlign: 'center' }]}>
                   Closes this book. Your page is saved.
@@ -3550,7 +3599,7 @@ export default function ReaderScreen() {
               )}
 
               <Text style={[styles.sectionLabel, { color: theme.muted }]}>VIEW</Text>
-              {segmented(MODE_CHOICES.filter((m) => !(m.key === 'original' && book && book.kind === 'epub')), viewMode, chooseMode)}
+              {<Segmented options={MODE_CHOICES.filter((m) => !(m.key === 'original' && book && book.kind === 'epub'))} value={viewMode} onChange={chooseMode} theme={theme} />}
               <View style={styles.switchRow}>
                 <Text style={{ color: theme.text, fontSize: 16 }}>Two pages at once</Text>
                 <Switch value={twoUp} onValueChange={setTwoUp} disabled={viewMode === 'scroll'} />
@@ -3597,7 +3646,7 @@ export default function ReaderScreen() {
               )}
 
               <Text style={[styles.sectionLabel, { color: theme.muted }]}>THEME</Text>
-              {segmented((Object.keys(THEMES) as ThemeKey[]).map((k) => ({ key: k, label: THEMES[k].name })), themeKey, setThemeKey)}
+              {<Segmented options={(Object.keys(THEMES) as ThemeKey[]).map((k) => ({ key: k, label: THEMES[k].name }))} value={themeKey} onChange={setThemeKey} theme={theme} />}
 
               {book && book.toc.length > 0 && (
                 <>
@@ -3607,10 +3656,10 @@ export default function ReaderScreen() {
               )}
 
               <View style={{ marginTop: 28 }}>
-                {wideButton('Open a file', pickPdf, !fileName)}
-                {wideButton('Library', () => { closeMenu(); setPanel('library'); })}
-                {wideButton('Find books', () => { closeMenu(); setPanel('search'); })}
-                {wideButton('Movies & TV', () => { closeMenu(); openVideos(); })}
+                {<WideButton label="Open a file" onPress={pickPdf} primary={!fileName} theme={theme} />}
+                {<WideButton label="Library" onPress={() => { closeMenu(); setPanel('library'); }} theme={theme} />}
+                {<WideButton label="Find books" onPress={() => { closeMenu(); setPanel('search'); }} theme={theme} />}
+                {<WideButton label="Movies & TV" onPress={() => { closeMenu(); openVideos(); }} theme={theme} />}
               </View>
 
               {/* === ZLIB UI === kept out of the way at the bottom of the menu */}

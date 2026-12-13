@@ -11,16 +11,12 @@ import {
   StyleSheet,
   RefreshControl,
   Image,
-  Platform,
   Text,
 } from 'react-native';
-import { Link } from 'expo-router';
 import { ThemedView } from '@/components/themed-view';
 import { ThemedText } from '@/components/themed-text';
-import { useTheme } from '@/hooks/use-theme';
 import { Spacing, BottomTabInset } from '@/constants/theme';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { getBooks, removeBook, updateBook } from '@/services/bookshelf/storage';
+import { getBooks, removeBook } from '@/services/bookshelf/storage';
 import type { StoredBook } from '@/services/bookshelf/storage';
 
 export interface BookshelfScreenProps {
@@ -31,11 +27,8 @@ const PLACEHOLDER_COVER =
   'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="200" height="300"%3E%3Crect fill="%23333" width="200" height="300"/%3E%3Ctext x="50%25" y="50%25" dominant-baseline="middle" text-anchor="middle" fill="%23666" font-size="14"%3EBook Cover%3C/text%3E%3C/svg%3E';
 
 export default function BookshelfScreen({ navigation }: BookshelfScreenProps) {
-  const theme = useTheme();
-  const safeAreaInsets = useSafeAreaInsets();
   const [books, setBooks] = useState<StoredBook[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<StoredBook | null>(null);
 
@@ -140,7 +133,7 @@ export default function BookshelfScreen({ navigation }: BookshelfScreenProps) {
         <ThemedView style={styles.deleteOverlay}>
           <ThemedView style={styles.deletePanel}>
             <ThemedText type="subtitle">
-              Remove "{showDeleteConfirm.title}"?
+              Remove “{showDeleteConfirm.title}”?
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary">
               This will remove the book from your bookshelf.
@@ -179,8 +172,6 @@ function BookCard({
   onPress: () => void;
   onDelete: () => void;
 }) {
-  const theme = useTheme();
-
   return (
     <Pressable onPress={onPress}>
       <ThemedView style={styles.card}>

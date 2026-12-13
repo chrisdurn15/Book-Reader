@@ -52,6 +52,7 @@ import {
 import {
   getFrontsides,
   getSiteKnowledge,
+  noteSiteListed,
   noteSiteOutcome,
   noteSiteSearch,
   noteTitleSite,
@@ -703,8 +704,11 @@ function coversEverything(detail: FrontsideDetail, kind: string | undefined, wan
   if (episodes.length === 0) {
     // Asked for shows, or the source itself says this is one: no episodes means it cannot answer.
     if (want === 'show' || kind === 'show') return false;
-    // Nothing episodic: a film is complete when there is something to play.
-    return (detail.urls ?? []).some((u) => isMediaFile(u) || /^https?:\/\//i.test(u));
+    // A page with no episodes is only a *film* if the search asked for films. Under "anything" it is
+    // not evidence of a match: those pages are what filled the three slots with sources that had a
+    // player and nothing else, so they are kept as fallbacks instead (see the card loop).
+    if (want === 'movie') return (detail.urls ?? []).some((u) => isMediaFile(u) || /^https?:\/\//i.test(u));
+    return false;
   }
   if (want === 'movie') return false;
   if (typeof detail.complete === 'boolean') return detail.complete;
@@ -749,13 +753,15 @@ export async function searchFmhyOnDevice(
 
   // fmhy's curated list first, bundled fallback second. Cached for a day by fmhySources.
   const frontsides = await getFrontsides();
-  // A site that keeps failing to play is moved to the back rather than dropped: with three slots a
-  // costly site is then never chosen over a working one, but it is still there when nothing else
-  // answers. Sites with no record are untouched.
+  // A site that keeps failing is moved to the back rather than dropped — but only if it has never
+  // answered a search usefully. Playback trouble is not a reason to stop *searching* a site: hydrahd
+  // lists every season and its player will not cooperate, which is exactly when you still want its
+  // results.
   const knowledge = await getSiteKnowledge().catch(() => null);
   const costly = (domain: string): boolean => {
     const rec = knowledge?.stats[domain];
     if (!rec) return false;
+    if ((rec.listed ?? 0) > 0) return false;
     const recent = Date.now() - rec.at < 30 * 60 * 1000;
     return recent && rec.bad >= 2 && rec.ok === 0;
   };
@@ -958,6 +964,7 @@ export async function searchFmhyOnDevice(
             results.push(result);
             // Show it now rather than after the other sites have been asked.
             onPartial?.(results.slice());
+            void noteSiteListed(fs.domain).catch(() => {});
             if (!acceptedHere) {
               clean++;
               acceptedHere = true;
@@ -983,6 +990,16 @@ export async function searchFmhyOnDevice(
           tried.push(fs.name + ' detail: ' + messageOf(e));
         }
       }
+      // Every site says what it did, so a search that comes back thin can be read from the log alone.
+      log(
+        fs.domain +
+          ': ' +
+          (cards.length > 0 ? cards.length + ' card(s)' : 'no cards') +
+          ', ' +
+          openedHere +
+          ' opened, ' +
+          (acceptedHere ? 'accepted' : 'not accepted'),
+      );
     }
 
     // Complete-and-pictured sources first, then the most episodes, then the picture: the result the
@@ -1015,7 +1032,21 @@ export async function searchFmhyOnDevice(
     // Nothing qualified: offer what the sites did list rather than an empty screen.
     if (results.length === 0 && fallbacks.length > 0) {
       results.push(...fallbacks.slice(0, SEARCH_RESULTS));
+      log('nothing listed episodes; offering ' + results.length + ' film-like match(es) instead');
     }
+    // One line that always says what happened, so a search that comes back thin can be read without
+    // guessing which site was asked, what it answered, and why it did not count.
+    const sources = Array.from(new Set(results.map((r) => r.source || '?')));
+    log(
+      'search done: ' +
+        results.length +
+        ' result(s)' +
+        (sources.length ? ' from ' + sources.join(', ') : '') +
+        ' after ' +
+        opened +
+        ' site(s)' +
+        (tried.length ? ' | ' + tried.slice(0, 6).join(', ') : ''),
+    );
 
     if (results.length === 0 && tried.length === 0) tried.push('no frontside could be loaded');
     return {

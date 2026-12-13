@@ -34,11 +34,28 @@ export type SiteRecord = {
   ok: number;
   bad: number;
   at: number;
+  // How many times this site has answered a search with something worth showing. A site that lists
+  // titles but whose player is unreliable must not be pushed out of the *search* for that reason.
+  listed?: number;
   // What shape of site this is (framework + whether it has a search box), and how its search works.
   // Recorded so a renamed mirror with the same shape inherits the recipe instead of it being code.
   fingerprint?: string;
   search?: { strategy: 'typed' | 'url'; family?: string };
 };
+
+/** Records that a site answered a search with a usable listing. */
+export async function noteSiteListed(domain: string): Promise<void> {
+  if (!domain) return;
+  const records = { ...(await readRecords()) };
+  const prev = records[domain] ?? { ok: 0, bad: 0, at: 0 };
+  records[domain] = { ...prev, listed: (prev.listed ?? 0) + 1, at: Date.now() };
+  memoryRecords = records;
+  try {
+    await FileSystem.writeAsStringAsync(recordsFile, JSON.stringify(records));
+  } catch {
+    // Learning is an optimisation; memory still holds it for this session.
+  }
+}
 export type SiteKnowledge = { templates: Record<string, string>; stats: Record<string, SiteRecord> };
 
 const cacheFile = (FileSystem.documentDirectory ?? '') + 'fmhy-sources.json';

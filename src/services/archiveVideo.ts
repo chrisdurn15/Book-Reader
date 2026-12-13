@@ -1,18 +1,21 @@
 // Movies and TV from the Internet Archive: search, episode lists, streaming URLs and downloads.
 import * as FileSystem from 'expo-file-system/legacy';
 import { getRandomUserAgent } from '../constants/network';
-import { loadFmhyItem, searchFmhy, type VideoSource } from './videoSearch/fmhy';
 import {
   movieBoxDetail,
   movieBoxEpisodeUrl,
   parseMovieBoxId,
 } from './videoSearch/moviebox';
-import { titleMatches } from './videoSearch/fmhyScrapeScripts';
+import { titleMatches } from './videoSearch/streamTarget';
 import { findTmdbId, searchTmdbTitles, tmdbEpisodes, tmdbItem } from './videoSearch/tmdb';
 import { findLiveChannel, liveItem, searchLive } from './videoSearch/live';
 import { loadCommonsItem, searchCommons } from './videoSearch/commonswiki';
 
 export type VideoKind = 'movies' | 'tv';
+
+// Where a search looks. The streaming sites are gone with the frontside layer: what is left is the
+// catalogue (TMDB), live channels, and the Archive and Commons.
+export type VideoSource = 'archive' | 'commons' | 'live' | 'moviebox';
 export type SearchMode = 'title' | 'text';
 // What the person is looking for, chosen before a search. 'any' takes whatever the source has; the
 // others make a source with no episodes (or only episodes) fail the completeness test, so a film page
@@ -27,7 +30,7 @@ export type VideoResult = {
   publicDomain: boolean;
   thumb: string;
   // What this is, so one search can list films and shows together and still label each row. Unset
-  // when nothing knows: the archive says so through its collection, a frontside through its URL.
+  // when nothing knows: the archive says so through its collection, a catalogue row through its subject type.
   kind?: 'movie' | 'show';
   // Which site listed it, so results can be grouped by source: the same title can come from several and
   // they do not play equally well.
@@ -45,7 +48,7 @@ export type Episode = {
   size: number | null;
   seconds: number | null;
   // `url` is a player page rather than a media file: the stream has to be read out of it before the
-  // app's own player can open it. Only the frontside source produces these.
+  // app's own player can open it. The catalogue and TMDB rows produce these.
   needsStream?: boolean;
 };
 
@@ -175,15 +178,6 @@ export async function searchVideos(
       total: results.length,
       results,
       info: 'Searched "' + query.trim() + '" in TMDB: ' + results.length + ' of ' + hits.length + ' hit(s) match.',
-      mode: 'title',
-    };
-  }
-  if (source === 'fmhy') {
-    const r = await searchFmhy(query, PAGE_SIZE, undefined, onPartial, want);
-    return {
-      total: r.total,
-      results: r.results,
-      info: r.info || 'Searched "' + query.trim() + '" on frontsideo.',
       mode: 'title',
     };
   }
@@ -399,11 +393,6 @@ export async function loadVideoItem(id: string, source: VideoSource = 'archive')
     const channel = findLiveChannel(id);
     if (!channel) throw new Error('That channel is no longer listed.');
     return liveItem(channel);
-  }
-  if (source === 'fmhy') {
-    const m = await loadFmhyItem(id);
-    if (m.item.episodes.length === 0) throw new Error('This video has no playable URLs on frontsideo.');
-    return m.item;
   }
   if (source === 'commons') return loadCommonsItem(id);
   const meta = await getJson('https://archive.org/metadata/' + encodeURIComponent(id));

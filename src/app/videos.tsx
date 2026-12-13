@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, BackHandler, FlatList, Image, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, BackHandler, FlatList, Image, Modal, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useEventListener } from 'expo';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { THEMES, type ThemeKey } from '../constants/readerThemes';
-import { FmhyWebViewHost, avoidStreamHost, forgetFmhyStream, resolveFmhyStream, resolveFmhyStreamElsewhere } from '../services/videoSearch/fmhyWebView';
+import { avoidStreamHost, forgetStream, resolveStream, type ResolvedStream } from '../services/videoSearch/playback';
 import { noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
 import { openDeck, type Deck, type DeckItem } from '../services/decks';
-import { type VideoSource } from '../services/videoSearch/fmhy';
+
 import {
   cancelDownload,
   deleteSaved,
@@ -29,6 +29,7 @@ import {
   type Episode,
   type SavedVideo,
   type VideoItem,
+  type VideoSource,
   type SearchMode,
   type VideoResult,
   type Want,
@@ -54,6 +55,29 @@ type Track = {
 // they answer slowly and worse, so they are not offered as choices on the way to a film: Frontsideo is
 // reached by picking a result that came from it, and the Archive/Commons code stays for anything that
 // still asks for it.
+// The directories a search can look in, in the order they answer: the catalogue first, then live, then the
+// two archives. Frontsideo is gone — it answered slowly and worse than all four.
+const DIRECTORIES: { key: VideoSource; label: string; hint: string }[] = [
+  { key: 'moviebox', label: 'TMDB', hint: 'Films and shows, with posters and every episode' },
+  { key: 'live', label: 'Live channels', hint: 'Free live TV, browsed rather than searched' },
+  { key: 'archive', label: 'Internet Archive', hint: 'Public-domain films and old television' },
+  { key: 'commons', label: 'Wikimedia Commons', hint: 'Freely licensed video' },
+];
+
+const DIRECTORY_LABEL: Record<string, string> = {
+  moviebox: 'TMDB',
+  live: 'Live',
+  archive: 'Archive',
+  commons: 'Commons',
+};
+
+const PLACEHOLDERS: Record<string, string> = {
+  moviebox: 'Search movies & shows',
+  live: 'Filter channels',
+  archive: 'Search the Internet Archive',
+  commons: 'Search Wikimedia Commons',
+};
+
 type Row = { type: 'season'; season: number | null; eps: Episode[] } | { type: 'ep'; ep: Episode };
 // Search results, grouped by the site that listed them.
 type ResultRow = { type: 'site'; name: string; count: number } | { type: 'result'; r: VideoResult };
@@ -134,6 +158,8 @@ export default function VideosScreen() {
   // The home deck: the screen opens onto content rather than onto a menu (VIDEOS-HOME-SPEC.md).
   const [deck, setDeck] = useState<Deck | null>(null);
   const [deckLoading, setDeckLoading] = useState(true);
+  // The directory sheet, opened from the trailing segment of the search bar.
+  const [pickerOpen, setPickerOpen] = useState(false);
   const searchId = useRef(0);
 
   const [item, setItem] = useState<VideoItem | null>(null);
@@ -185,7 +211,7 @@ export default function VideosScreen() {
     // again gets a new signature, so try that once before giving up on the app's own player.
     if (status === 'error' && nowPlaying?.needsStream && !webPage) {
       const uri = nowPlaying.uri;
-      forgetFmhyStream(uri);
+      forgetStream(uri);
       // Name the host that refused us: re-reading the same CDN would only be throttled again, so the
       // next capture should come from a different provider. The provider itself is recorded as failing
       // by message, which is what quarantines it for the next attempt.
@@ -196,7 +222,7 @@ export default function VideosScreen() {
       const index = playlist?.index ?? 0;
       if (tracks && !reread.current.has(uri)) {
         reread.current.add(uri);
-        console.log('[fmhy] stream refused; reading it again once ' + uri);
+        console.log('[play] stream refused; reading it again once ' + uri);
         setWantPlay(false);
         setResolving('Trying another source…');
         // A rate limit is per second, so give it a moment before asking for a different provider.
@@ -208,7 +234,7 @@ export default function VideosScreen() {
       }
       // A second provider refused it too. No website is opened for this: the person is told, and the
       // player stops, rather than being left to drive a site's own page by hand.
-      console.log('[fmhy] another source refused it too; stopping ' + uri);
+      console.log('[play] another source refused it too; stopping ' + uri);
       stopPlaying();
     }
   });
@@ -216,7 +242,7 @@ export default function VideosScreen() {
   // A captured stream can be accepted by the player and then never run, because the CDN refuses the
   // segments rather than the playlist. Say whether it actually started, not just whether it loaded.
   useEventListener(player, 'playingChange', ({ isPlaying }) => {
-    if (isPlaying && nowPlaying?.needsStream) console.log('[fmhy] stream is playing');
+    if (isPlaying && nowPlaying?.needsStream) console.log('[play] stream is playing');
   });
 
   useEffect(() => {
@@ -455,14 +481,7 @@ export default function VideosScreen() {
 
   async function fetchResults(id: number, q: string, nextPage: number, source: VideoSource, wantHere: Want = want) {
     try {
-      // Ask the chosen source first, then fall back to the other free one. 'fmhy' is never
-      // substituted in or out silently: it needs the extractor server, and quietly searching
-      // Archive instead is what made every search look like an Internet Archive search.
-      const order: VideoSource[] =
-        source === 'fmhy' ? [] : (['archive', 'commons'] as VideoSource[]).filter((s) => s !== source);
-      // One search covers films and shows: each result carries its own `kind` for the label. A source
-      // that answers a site at a time also reports partial results, so the first card appears while the
-      // remaining sites are still being searched.
+      // One search covers films and shows: each result carries its own `kind` for the label.
       let r = await searchVideos(
         q,
         'movies',
@@ -476,10 +495,6 @@ export default function VideosScreen() {
           : undefined,
         wantHere,
       );
-      for (const s of order) {
-        if (r.results.length > 0) break;
-        r = await searchVideos(q, 'movies', nextPage, mode, s, undefined, wantHere);
-      }
       if (id !== searchId.current) return;
       setResults((prev) => (nextPage === 1 ? r.results : prev.concat(r.results.filter((x) => !prev.some((p) => p.id === x.id)))));
       setTotal(r.total);
@@ -562,87 +577,41 @@ export default function VideosScreen() {
       setWebPage(null);
       setWebState('loading');
       setResolving(track.title);
-      console.log('[fmhy] playing ' + (track.title || track.uri) + ' from ' + track.uri);
-      let stream: Awaited<ReturnType<typeof resolveFmhyStream>> = null;
+      console.log('[play] ' + (track.title || track.uri));
+      let stream: ResolvedStream | null = null;
       try {
-        stream = await resolveFmhyStream(track.uri);
+        stream = await resolveStream(track.uri);
       } catch {
         stream = null;
       }
-      // Closing the player while the page was being read cancels this attempt.
+      // Closing the player while the stream was being resolved cancels this attempt.
       if (token !== playToken.current) {
-        console.log('[fmhy] playback was cancelled while reading the page');
+        console.log('[play] playback was cancelled while resolving');
         return;
       }
       setResolving('');
-      if (stream) {
-        setWantPlay(true);
-        try {
-          console.log('[fmhy] handing ' + stream.url + ' to the player');
-          lastStream.current = stream.url;
-          lastProvider.current = stream.providerId || '';
-          await player.replaceAsync({ uri: stream.url, headers: stream.headers });
-          if (token !== playToken.current) return;
-          player.play();
-          return;
-        } catch (e) {
-          console.log('[fmhy] the player refused the stream: ' + (e instanceof Error ? e.message : String(e)));
-          setWantPlay(false);
-        }
-      } else {
-        // This site has no working source for the episode. Its own page is then just as empty, so
-        // the in-app browser cannot help: the same episode on another site is what can.
-        console.log('[fmhy] no stream on this site; looking for the same episode elsewhere');
-        setResolving('Nothing here — trying another site…');
-        const alt = await resolveFmhyStreamElsewhere(
-          track.uri,
-          {
-            title: track.show ?? item?.title ?? '',
-            season: track.season ?? null,
-            episode: track.episode ?? null,
-          },
-          // The shared browser is one browser: a person who taps another episode, or Stop, must not
-          // wait behind this hunt.
-          () => token !== playToken.current,
-          // Naming the site being tried makes the wait honest: several are checked, not one.
-          (what) => {
-            if (token === playToken.current) setResolving(what);
-          },
-        ).catch(() => ({ found: null, tried: [] as string[] }));
-        if (token !== playToken.current) return;
-        setResolving('');
-        if (alt.found) {
-          console.log('[fmhy] playing it from ' + alt.found.site + ': ' + alt.found.stream.url);
-          lastStream.current = alt.found.stream.url;
-          lastProvider.current = alt.found.stream.providerId || '';
-          setWantPlay(true);
-          try {
-            await player.replaceAsync({ uri: alt.found.stream.url, headers: alt.found.stream.headers });
-            if (token !== playToken.current) return;
-            player.play();
-            return;
-          } catch (e) {
-            console.log('[fmhy] the player refused that stream too: ' + (e instanceof Error ? e.message : String(e)));
-            setWantPlay(false);
-          }
-        }
-        // Nothing anywhere plays it. Opening the site's own page would show the same emptiness, so
-        // say which sites were checked and leave the choice to the person instead of taking the screen.
-        console.log('[fmhy] nothing is serving ' + track.uri);
+      if (!stream) {
         Alert.alert(
-          'Try this one by hand?',
-          (alt.tried.length > 0
-            ? 'Checked ' + alt.tried.slice(0, 3).join(', ') + (alt.tried.length > 3 ? ' and ' + (alt.tried.length - 3) + ' more' : '') + '. '
-            : '') +
-            'None of them started on their own. Some players only run once someone presses play — the page may need a tap, and possibly a server picked from its menu. This one could not be started for you.',
+          'Could not start this one',
+          'No provider answered for this episode. Try another episode, or another title.',
           [{ text: 'OK', onPress: () => stopPlaying() }],
         );
         return;
       }
-      // The stream was read but the player refused it. Its own page used to be opened here, which
-      // handed the person a website to drive by hand; the answer now is the message above, not that.
-      stopPlaying();
-      return;
+      lastStream.current = stream.url;
+      lastProvider.current = stream.providerId || '';
+      setWantPlay(true);
+      try {
+        await player.replaceAsync({ uri: stream.url, headers: stream.headers });
+        if (token !== playToken.current) return;
+        player.play();
+        return;
+      } catch (e) {
+        console.log('[play] the player refused the stream: ' + (e instanceof Error ? e.message : String(e)));
+        setWantPlay(false);
+        stopPlaying();
+        return;
+      }
     }
     // The frontsides hand back embed and provider *pages*, not media files. expo-video would fail on
     // those, so they go to the in-app browser, which can actually play them.
@@ -1074,28 +1043,33 @@ export default function VideosScreen() {
         <>
           <View style={{ paddingHorizontal: 18 }}>
             {tab !== 'saved' ? (
-              <TextInput
-                value={query}
-                onChangeText={setQuery}
-                onSubmitEditing={() => void runSearch(query)}
-                placeholder={source === 'live' ? 'Filter channels' : 'Search movies & shows'}
-                placeholderTextColor={theme.muted}
-                returnKeyType="search"
-                autoCorrect={false}
-                style={[styles.input, { color: theme.text, backgroundColor: theme.bar, borderColor: theme.muted + '55' }]}
-              />
-            ) : null}
-            {/* Two quiet links, not a row of chips: the channel list, and the downloads. */}
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 10 }}>
-              {tab !== 'saved' ? (
-                <Pressable onPress={() => selectSource(source === 'live' ? 'moviebox' : 'live')} hitSlop={8}>
-                  <Text style={{ color: theme.muted, fontSize: 13 }}>
-                    {source === 'live' ? '‹ Movies & shows' : 'Live channels'}
+              // One search bar with the directory inside it: the field is the whole width and the
+              // trailing segment names where the search will look.
+              <View
+                style={[
+                  styles.searchBar,
+                  { backgroundColor: theme.bar, borderColor: theme.muted + '55' },
+                ]}
+              >
+                <TextInput
+                  value={query}
+                  onChangeText={setQuery}
+                  onSubmitEditing={() => void runSearch(query)}
+                  placeholder={PLACEHOLDERS[source] ?? 'Search movies & shows'}
+                  placeholderTextColor={theme.muted}
+                  returnKeyType="search"
+                  autoCorrect={false}
+                  style={[styles.searchInput, { color: theme.text }]}
+                />
+                <Pressable onPress={() => setPickerOpen(true)} hitSlop={8} style={styles.searchDir}>
+                  <Text numberOfLines={1} style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>
+                    {DIRECTORY_LABEL[source] ?? 'TMDB'} ▾
                   </Text>
                 </Pressable>
-              ) : (
-                <View />
-              )}
+              </View>
+            ) : null}
+            {/* One quiet link, not a row of chips: the downloads. */}
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 10 }}>
               <Pressable onPress={() => selectTab(tab === 'saved' ? 'search' : 'saved')} hitSlop={8}>
                 <Text style={{ color: theme.muted, fontSize: 13 }}>
                   {tab === 'saved' ? '‹ Back to search' : 'Downloads' + (saved.length ? ' (' + saved.length + ')' : '')}
@@ -1103,6 +1077,39 @@ export default function VideosScreen() {
               </Pressable>
             </View>
           </View>
+
+          {/* The directory sheet: one choice, then it closes. */}
+          <Modal visible={pickerOpen} transparent animationType="fade" onRequestClose={() => setPickerOpen(false)}>
+            <Pressable style={styles.sheetBackdrop} onPress={() => setPickerOpen(false)}>
+              <Pressable
+                style={[styles.sheet, { backgroundColor: theme.bg, borderColor: theme.muted + '33' }]}
+                onPress={() => {}}
+              >
+                <Text style={[styles.label, { color: theme.muted }]}>SEARCH IN</Text>
+                {DIRECTORIES.map((entry) => {
+                  const active = source === entry.key;
+                  return (
+                    <Pressable
+                      key={entry.key}
+                      onPress={() => {
+                        setPickerOpen(false);
+                        selectSource(entry.key);
+                      }}
+                      style={[styles.sheetRow, { borderColor: theme.muted + '22' }]}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: theme.text, fontWeight: active ? '800' : '600', fontSize: 15 }}>
+                          {entry.label}
+                        </Text>
+                        <Text style={{ color: theme.muted, fontSize: 12, marginTop: 2 }}>{entry.hint}</Text>
+                      </View>
+                      {active ? <Text style={{ color: theme.text, fontSize: 15 }}>✓</Text> : null}
+                    </Pressable>
+                  );
+                })}
+              </Pressable>
+            </Pressable>
+          </Modal>
 
           {tab === 'saved' ? (
             <FlatList
@@ -1247,7 +1254,7 @@ export default function VideosScreen() {
 
       {/* Hidden browser that runs the frontsideo DOM scripts on device (iOS + Android only). It is
           last so that the panel it shows for a human check is drawn over the list, not under it. */}
-      {Platform.OS !== 'web' ? <FmhyWebViewHost /> : null}
+      
     </View>
   );
 }
@@ -1258,6 +1265,13 @@ const styles = StyleSheet.create({
   chips: { flexDirection: 'row', gap: 8, marginBottom: 12 },
   chip: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 18, borderWidth: 1 },
   input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 11, fontSize: 16, marginBottom: 6 },
+  // The search bar: one rounded box, the field filling it, the directory as a trailing segment.
+  searchBar: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 10, paddingLeft: 14 },
+  searchInput: { flex: 1, paddingVertical: 11, fontSize: 16 },
+  searchDir: { paddingHorizontal: 12, paddingVertical: 11, borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: '#ffffff22' },
+  sheetBackdrop: { flex: 1, backgroundColor: '#00000088', justifyContent: 'flex-end' },
+  sheet: { borderTopLeftRadius: 16, borderTopRightRadius: 16, borderWidth: StyleSheet.hairlineWidth, paddingBottom: 28, paddingTop: 6 },
+  sheetRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   label: { fontSize: 12, fontWeight: '700', letterSpacing: 1, marginTop: 12, marginBottom: 4, paddingHorizontal: 18 },
   resultRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   thumb: { width: 88, height: 62, borderRadius: 6 },

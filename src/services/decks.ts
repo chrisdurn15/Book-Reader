@@ -125,10 +125,29 @@ const POOL: DeckDef[] = [
   },
 ];
 
-// The home screen shows two shelves, one of each kind, so there is always something for either mood. Each
-// shelf rotates through its variants on mount and on ⟳, which is why there is more than one id per list.
+// The home screen's shelves: two by kind, then a few by genre. Each rotates through its variants on mount
+// and on ⟳, which is why the kind shelves have more than one id.
 const SHOW_IDS = ['tmdb-popular-tv', 'tmdb-trending-shows', 'tmdb-top-rated-shows'];
 const FILM_IDS = ['tmdb-popular-movies', 'tmdb-trending-films', 'tmdb-top-rated-films'];
+
+/**
+ * A genre shelf. TMDB keeps separate id spaces for shows and films (comedy is 35 in both, but "sci-fi" is
+ * 10765 on television and 878 in film), so each shelf states the kind it browses.
+ */
+function genreDeck(genreId: number, kind: 'movie' | 'show', sort = 'popularity.desc'): () => Promise<DeckItem[]> {
+  // TMDB's discover endpoint is /discover/{tv|movie}, not /{tv|movie}/discover.
+  const path = 'discover/' + (kind === 'show' ? 'tv' : 'movie') + '?with_genres=' + genreId + '&sort_by=' + sort + '&language=en&vote_count.gte=50';
+  return tmdbDeck(path, kind === 'show' ? 'show' : 'movie');
+}
+
+const GENRE_DECKS: DeckDef[] = [
+  { id: 'tmdb-genre-comedy', label: 'Comedy', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: genreDeck(35, 'show') },
+  { id: 'tmdb-genre-scifi', label: 'Sci-Fi & fantasy', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: genreDeck(10765, 'show') },
+  { id: 'tmdb-genre-crime', label: 'Crime & thriller', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: genreDeck(80, 'movie') },
+  { id: 'tmdb-genre-animation', label: 'Animation', source: 'TMDB', ttlMs: 30 * 60 * 1000, fetch: genreDeck(16, 'movie') },
+];
+
+POOL.push(...GENRE_DECKS);
 
 const cache = new Map<string, { at: number; items: DeckItem[] }>();
 
@@ -187,26 +206,40 @@ async function loadShelf(ids: string[], kind: 'show' | 'film', exclude: string[]
 }
 
 /**
- * The home screen's two shelves: twenty shows and twenty films. They are loaded together and returned in
- * that order, so the screen can render both without waiting for either.
+ * The home screen's shelves: twenty shows, twenty films, then one per genre. They are loaded together and
+ * returned in order, so the first shelf appears as soon as it is ready rather than waiting for the last.
  */
 export async function openDecks(exclude: string[] = []): Promise<Deck[]> {
-  const [shows, films] = await Promise.all([loadShelf(SHOW_IDS, 'show', exclude), loadShelf(FILM_IDS, 'film', exclude)]);
-  return [shows, films].filter((d): d is Deck => !!d);
+  const [shows, films, ...genres] = await Promise.all([
+    loadShelf(SHOW_IDS, 'show', exclude),
+    loadShelf(FILM_IDS, 'film', exclude),
+    ...GENRE_DECKS.map(async (def) => load(def)),
+  ]);
+  return [shows, films, ...genres].filter((d): d is Deck => !!d);
 }
 
-/** ⟳ on one shelf: the next list of that kind, cycling through its variants rather than alternating two. */
-export async function shuffleShelf(kind: 'show' | 'film', current: string): Promise<Deck | null> {
-  const ids = kind === 'show' ? SHOW_IDS : FILM_IDS;
-  const index = ids.indexOf(current);
-  const order = [...ids.slice(index + 1), ...ids.slice(0, Math.max(index, 0))];
-  for (const id of order) {
-    const def = defOf(id);
-    if (!def || id === current) continue;
-    const deck = await load(def);
-    if (deck) {
-      recent[kind] = [def.id];
-      return deck;
+/**
+ * ⟳ on one shelf. The kind shelves cycle through their variants; a genre shelf refetches itself, because
+ * there is nothing of the same genre to cycle to and swapping the genre would make the label a lie.
+ */
+export async function shuffleShelf(current: string): Promise<Deck | null> {
+  const kind: 'show' | 'film' | null = SHOW_IDS.includes(current)
+    ? 'show'
+    : FILM_IDS.includes(current)
+      ? 'film'
+      : null;
+  if (kind) {
+    const ids = kind === 'show' ? SHOW_IDS : FILM_IDS;
+    const index = ids.indexOf(current);
+    const order = [...ids.slice(index + 1), ...ids.slice(0, Math.max(index, 0))];
+    for (const id of order) {
+      const def = defOf(id);
+      if (!def || id === current) continue;
+      const deck = await load(def);
+      if (deck) {
+        recent[kind] = [def.id];
+        return deck;
+      }
     }
   }
   const def = defOf(current);

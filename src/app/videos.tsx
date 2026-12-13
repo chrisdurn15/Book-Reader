@@ -7,7 +7,7 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { videoTheme } from '../constants/videoTheme';
 import { HomeButton } from '../components/HomeButton';
 import { avoidStreamHost, forgetStream, resolveDownloadStream, resolveStream, type ResolvedStream } from '../services/videoSearch/playback';
-import { noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
+import { isPlaylist, noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
 import { openDecks, shuffleShelf, type Deck, type DeckItem } from '../services/decks';
 
 import {
@@ -127,12 +127,6 @@ const PLAYER_PROBE_JS = `() => {
 const SOURCE_LOAD_TIMEOUT_MS = 15000;
 const EMBED_GRACE_MS = 25000;
 
-/** Which kind of shelf a deck is, from its items: the two home shelves differ only in this. */
-function deckKind(deck: Deck): 'show' | 'film' {
-  const shows = deck.items.filter((item) => item.kind === 'show').length;
-  return shows > deck.items.length / 2 ? 'show' : 'film';
-}
-
 function epLabel(season: number | null, episode: number | null): string {
   if (season != null && episode != null) return 'S' + season + ' E' + episode;
   if (episode != null) return 'E' + episode;
@@ -222,10 +216,65 @@ export default function VideosScreen() {
   const lastStream = useRef('');
   const lastProvider = useRef('');
 
+  // Which stream the audio language has already been settled for, so it is decided once per stream rather
+  // than on every status event.
+  const audioSettledFor = useRef('');
+
+  /**
+   * English audio, chosen rather than hoped for.
+   *
+   * Many of these streams carry several audio tracks and start on whichever one the provider lists first.
+   * The player exposes them as `availableAudioTracks`, so the English one can be selected outright. When a
+   * stream has tracks but none of them is English, the person is told once — silently playing a language
+   * they do not speak is worse than a pop-up.
+   *
+   * A stream that declares no tracks at all says nothing: that is one track, undivided, and raising a
+   * warning about it would be noise on every single play.
+   */
+  function settleAudioLanguage(retried = false) {
+    const uri = lastStream.current;
+    if (!uri || audioSettledFor.current === uri) return;
+    let tracks: { language?: string; label?: string }[] = [];
+    try {
+      tracks = (player.availableAudioTracks ?? []) as { language?: string; label?: string }[];
+    } catch {
+      return;
+    }
+    if (tracks.length === 0) {
+      // HLS fills its track list a moment after it reports ready; one retry covers that.
+      if (!retried) setTimeout(() => settleAudioLanguage(true), 1500);
+      else audioSettledFor.current = uri;
+      return;
+    }
+    audioSettledFor.current = uri;
+    const isEnglish = (t: { language?: string; label?: string }) =>
+      /^(en|eng)([-_]|$)/i.test(String(t.language ?? '')) || /english/i.test(String(t.label ?? ''));
+    const english = tracks.find(isEnglish);
+    if (english) {
+      try {
+        player.audioTrack = english as never;
+        console.log('[player] audio set to ' + (english.label || english.language || 'English'));
+      } catch {
+        // The player refused the track object; leaving the default is not a failure worth reporting.
+      }
+      return;
+    }
+    const offered = [...new Set(tracks.map((t) => String(t.label || t.language || '').trim()).filter(Boolean))];
+    Alert.alert(
+      'No English audio',
+      'This source only offers ' +
+        (offered.length ? offered.join(', ') : 'another language') +
+        '. Try a different episode or another title.',
+    );
+  }
+
   useEventListener(player, 'statusChange', ({ status, error }) => {
     if (status === 'error') {
       // The stream was captured, so a failure here is the CDN refusing the app's own player.
       console.log('[player] error on ' + (nowPlaying?.uri ?? 'no track') + ': ' + (error?.message || 'no message'));
+    }
+    if (status === 'readyToPlay') {
+      settleAudioLanguage();
     }
     if (status === 'readyToPlay' && wantPlay) {
       setWantPlay(false);
@@ -295,13 +344,11 @@ export default function VideosScreen() {
     };
   }, []);
 
-  /** ⟳ on one shelf: a different list of the same kind in its place, without touching the other. */
-  async function shuffle(kind: 'show' | 'film') {
-    const current = decks.find((d) => deckKind(d) === kind);
-    if (!current) return;
-    const next = await shuffleShelf(kind, current.id);
+  /** ⟳ on one shelf: a different list of that kind in its place, without touching the others. */
+  async function shuffle(shelf: Deck) {
+    const next = await shuffleShelf(shelf.id);
     if (!next) return;
-    setDecks((prev) => prev.map((d) => (d.id === current.id ? next : d)));
+    setDecks((prev) => prev.map((d) => (d.id === shelf.id ? next : d)));
   }
 
   useEffect(() => {
@@ -624,7 +671,13 @@ export default function VideosScreen() {
       lastProvider.current = stream.providerId || '';
       setWantPlay(true);
       try {
-        await player.replaceAsync({ uri: stream.url, headers: stream.headers });
+        // `contentType` matters for HLS: the vixsrc playlists have no .m3u8 extension, and without saying
+        // so the platform treats them as unknown and exposes no audio or subtitle tracks at all.
+        await player.replaceAsync({
+          uri: stream.url,
+          headers: stream.headers,
+          contentType: isPlaylist(stream.url) ? 'hls' : undefined,
+        });
         if (token !== playToken.current) return;
         player.play();
         return;
@@ -960,7 +1013,7 @@ export default function VideosScreen() {
                 {(shelf.label + ' · ' + shelf.source).toUpperCase()}
               </Text>
               <Pressable
-                onPress={() => void shuffle(deckKind(shelf))}
+                onPress={() => void shuffle(shelf)}
                 hitSlop={10}
                 accessibilityLabel="Show another list"
               >

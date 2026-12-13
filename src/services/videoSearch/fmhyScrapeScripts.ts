@@ -271,11 +271,12 @@ export function episodesCoverSeasons(
 // A show's page renders only the season it is showing, and its "Series I/II/…" dropdown swaps that
 // list in place. The lists themselves come from JSON on the site's own origin, so the show id is all
 // that is needed to get every episode — the dropdown never has to be driven.
-// A show id, in any of the shapes these sites use: "/tv/326", "/watch/tv/326",
-// "/tv/red-dwarf/326" (watchseries), "/media/tmdb-tv-326-red-dwarf".
+// A show id, in any of the shapes these sites use: "/tv/326", "/watch/tv/326", "/details/tv/326"
+// (cinewave), "/tv/red-dwarf/326" (watchseries), "/tv/225119-red-dwarf" (primeshows),
+// "/media/tmdb-tv-326-red-dwarf".
 export function showIdFromUrl(url: string): string | null {
   const s = String(url ?? '');
-  const direct = s.match(/(?:\/(?:watch\/)?tv\/|tmdb-tv-)(\d{1,9})(?!\d)/i);
+  const direct = s.match(/(?:\/(?:watch\/|details\/)?tv\/|tmdb-tv-)(\d{1,9})(?!\d)/i);
   if (direct) return direct[1];
   // The id after a slug segment, which is how watchseries.bar writes it.
   const slugged = s.match(/\/(?:tv|series|show)\/(?:[a-z0-9][a-z0-9-]*\/)(\d{1,9})(?=[/?#-]|$)/i);
@@ -312,13 +313,16 @@ export function episodeLabel(url: string, index: number): string {
 }
 
 // A frontside that ignores the query still renders its trending grid, which is how "red dwarf" came
-// back as The Mentalist and Loki. A result card is only accepted when its title contains a query word —
-// as a whole word: a substring match accepted "The Shawshank Redemption" for "red".
+// back as The Mentalist and Loki. A card is only accepted when its title contains *every* significant
+// query word, as a whole word: one word was enough before, which accepted "The Shawshank Redemption"
+// (red) and "Red Shoes and the Seven Dwarfs" (red, dwarf-but-wrong-title).
 export function titleMatches(title: string, query: string): boolean {
   const words = (query.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => w.length >= 3);
   if (words.length === 0) return true;
   const hay = String(title ?? '').toLowerCase();
-  return words.some((w) => new RegExp('(^|[^a-z0-9])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-z0-9]|$)').test(hay));
+  return words.every((w) =>
+    new RegExp('(^|[^a-z0-9])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-z0-9]|$)').test(hay),
+  );
 }
 
 // Episode links carry their numbering in several shapes across these sites: "?season=2&episode=5",
@@ -409,9 +413,16 @@ export const PROVIDER_TEMPLATES: string[] = [
 
 // The TMDB-backed frontsides address a show by its TMDB id, which is the same number in every one of
 // them: an episode one site cannot serve can be looked for on another without searching at all. The
-// second path is comvie-shaped ("/title/tv/326"), the first is arrowtv-shaped.
+// routes are the ones the sweep actually met: arrowtv's "/tv/{id}", comvie's "/title/tv/{id}",
+// cinewave's "/details/tv/{id}" and youshows' "/watch/tv/{id}".
 export function showUrlsForId(fs: Frontside, id: string): string[] {
-  return [`https://${fs.domain}/tv/${id}`, `https://${fs.domain}/title/tv/${id}`, `https://${fs.domain}/series/${id}`];
+  return [
+    `https://${fs.domain}/tv/${id}`,
+    `https://${fs.domain}/watch/tv/${id}`,
+    `https://${fs.domain}/details/tv/${id}`,
+    `https://${fs.domain}/title/tv/${id}`,
+    `https://${fs.domain}/series/${id}`,
+  ];
 }
 
 // Which search-route family a URL belongs to. A site's search route is worth remembering, but the

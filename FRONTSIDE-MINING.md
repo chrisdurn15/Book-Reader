@@ -195,6 +195,27 @@ clones like this serve their own artwork with nothing in the markup to identify 
 Of ten broad sources, exactly **two** give a usable page: VylaTube (by clicking a tile) and Comvie (by id).
 The rest have no search box, render nothing readable, or answer with a download index.
 
+## The whole multi-server list, swept
+
+Every remaining site in the section was put through the same decode (does it search, does it give a page,
+does that page carry an id or episodes). Of 31 more:
+
+| Workable | What it gives |
+| --- | --- |
+| **`youshows.org`** (9) | `/watch/tv/326` — id in the path, and a real TMDB poster |
+| **`watch.cinewave.qzz.io`** (22) | `/details/tv/326` — a third id-route shape |
+| **`primeshows.org`** (9) | `/tv/225119-red-dwarf` — the id *before* the slug |
+| **`heartivewatch.pages.dev`** (12) | hash search (`#/search?q=…`), like VylaTube |
+| not workable | hdtoday, cineshine, moviepire, phland, cine-nest, youflex, flixvo.pro/.fun, fishystream, flyflix, cinebytv, candlestream, streamex.hn/.ws, meowly, bingeflix, netshows, 1waves, 1flow, 1tube, fireflix4, aurorascreen.mov/.org, tonkacine, moviestowatch, anicine, watch-tvseries — no search box, nothing rendered, or a hit that was a different title |
+
+Total across the section: **six sources are genuinely decodable** — hydrahd (13), comvie (39), tvids (9),
+watchseries.bar, youshows (9), plus cinewave/primeshows for id lookups — out of 55 domains. That ratio is
+the honest measure of this list, and it is why the app now ranks by evidence rather than declared breadth.
+
+The sweep also caught the last matching bug: `Red Shoes and the Seven Dwarfs` and
+`The Shawshank Redemption` were being accepted for "red dwarf" because *one* query word matched.
+`titleMatches()` now requires **every** significant word, in whole-word form.
+
 ## The patterns worth automating
 
 1. **Providers beat aggregators.** The aggregators in the fmhy list embed one of a handful of players,

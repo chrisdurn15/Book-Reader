@@ -115,7 +115,8 @@ button is the way in from books.
 | `SOURCE-ROTATION.md` | The registry and its quarantine rules. **Implemented** in `sources-policy.ts` |
 | `SOURCE-API-LIST.md` | Where the keyless TMDB mirror came from. **Implemented** in `tmdb.ts` |
 | `SOURCE-LIVE.md` | Live TV. **Implemented** in `live.ts` |
-| `BOOKS-AUDIT.md` | Book-reader survey and the Anna's removal inventory |
+| `BOOKS-AUDIT.md` | Book-reader survey **and its fix**: LibGen mirrors/parsing/download chain corrected, Anna's Archive and the dead `/book-search` stack deleted (commit `4b2ecaf`) |
+| `TITLE-CARDS.md` | Per-service top-show cards, metadata only: JustWatch `popularTitles` + the TMDB mirror's `discover` by provider/genre/region. **Not implemented** |
 
 ## What only a device can verify
 

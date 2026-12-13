@@ -1,13 +1,8 @@
 // Movies and TV from the Internet Archive: search, episode lists, streaming URLs and downloads.
 import * as FileSystem from 'expo-file-system/legacy';
 import { getRandomUserAgent } from '../constants/network';
-import {
-  movieBoxDetail,
-  movieBoxEpisodeUrl,
-  parseMovieBoxId,
-} from './videoSearch/moviebox';
 import { titleMatches } from './videoSearch/streamTarget';
-import { findTmdbId, searchTmdbTitles, tmdbEpisodes, tmdbItem } from './videoSearch/tmdb';
+import { searchTmdbTitles, tmdbEpisodes, tmdbItem } from './videoSearch/tmdb';
 import { findLiveChannel, liveItem, searchLive } from './videoSearch/live';
 import { loadCommonsItem, searchCommons } from './videoSearch/commonswiki';
 
@@ -15,7 +10,7 @@ export type VideoKind = 'movies' | 'tv';
 
 // Where a search looks. The streaming sites are gone with the frontside layer: what is left is the
 // catalogue (TMDB), live channels, and the Archive and Commons.
-export type VideoSource = 'archive' | 'commons' | 'live' | 'moviebox';
+export type VideoSource = 'archive' | 'commons' | 'live' | 'tmdb';
 export type SearchMode = 'title' | 'text';
 // What the person is looking for, chosen before a search. 'any' takes whatever the source has; the
 // others make a source with no episodes (or only episodes) fail the completeness test, so a film page
@@ -167,7 +162,7 @@ export async function searchVideos(
       mode: 'title',
     };
   }
-  if (source === 'moviebox') {
+  if (source === 'tmdb') {
     // One keyless TMDB search: every hit carries a poster, a description, a year and the id the
     // resolvers speak, so no site has to be searched and no browser is involved.
     const hits = await searchTmdbTitles(query);
@@ -326,45 +321,6 @@ export function streamUrl(itemId: string, file: string): string {
 }
 
 export async function loadVideoItem(id: string, source: VideoSource = 'archive'): Promise<VideoItem> {
-  // The catalogue's own items: the id carries its subject and detail path, and the detail call lists
-  // every season with its episode count, so the show screen is one request and no scraping.
-  if (id.startsWith('mb:')) {
-    const parts = parseMovieBoxId(id);
-    if (!parts) throw new Error('That catalogue id is not usable.');    const detail = await movieBoxDetail(parts.subjectId, parts.detailPath);
-    if (!detail) throw new Error('The catalogue has no seasons for this title.');
-    // The catalogue carries no TMDB id, and the resolvers that have a reachable CDN only speak TMDB. One
-    // title lookup bridges it, and the id then travels in each episode URL so playback needs no context.
-    const tmdbId = await findTmdbId(detail.title || id, detail.seasons.length > 1 ? 'show' : 'movie').catch(
-      () => '',
-    );
-    const episodes: Episode[] = [];
-    for (const season of detail.seasons) {
-      for (let n = 1; n <= season.episodes; n++) {
-        const page = movieBoxEpisodeUrl(parts.subjectId, parts.detailPath, season.season, n);
-        episodes.push({
-          key: 'mb:' + parts.subjectId + ':' + season.season + ':' + n,
-          itemId: id,
-          file: 'S' + season.season + ' E' + n,
-          title: 'Episode ' + n,
-          season: season.season,
-          episode: n,
-          url: tmdbId ? page + '&tmdb=' + tmdbId : page,
-          size: null,
-          seconds: null,
-          needsStream: true,
-        });
-      }
-    }
-    return {
-      id,
-      title: detail.title || id,
-      year: '',
-      description: detail.description,
-      publicDomain: false,
-      thumb: detail.poster,
-      episodes,
-    };
-  }
   // A TMDB title: the id is the join key the resolvers speak, and the season/episode list comes from
   // TMDB itself, so the show screen is complete with no scraping and no second source.
   if (id.startsWith('tmdb:')) {

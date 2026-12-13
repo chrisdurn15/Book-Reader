@@ -58,21 +58,21 @@ type Track = {
 // The directories a search can look in, in the order they answer: the catalogue first, then live, then the
 // two archives. Frontsideo is gone — it answered slowly and worse than all four.
 const DIRECTORIES: { key: VideoSource; label: string; hint: string }[] = [
-  { key: 'moviebox', label: 'TMDB', hint: 'Films and shows, with posters and every episode' },
+  { key: 'tmdb', label: 'TMDB', hint: 'Films and shows, with posters and every episode' },
   { key: 'live', label: 'Live channels', hint: 'Free live TV, browsed rather than searched' },
   { key: 'archive', label: 'Internet Archive', hint: 'Public-domain films and old television' },
   { key: 'commons', label: 'Wikimedia Commons', hint: 'Freely licensed video' },
 ];
 
 const DIRECTORY_LABEL: Record<string, string> = {
-  moviebox: 'TMDB',
+  tmdb: 'TMDB',
   live: 'Live',
   archive: 'Archive',
   commons: 'Commons',
 };
 
 const PLACEHOLDERS: Record<string, string> = {
-  moviebox: 'Search movies & shows',
+  tmdb: 'Search movies & shows',
   live: 'Filter channels',
   archive: 'Search the Internet Archive',
   commons: 'Search Wikimedia Commons',
@@ -167,7 +167,7 @@ export default function VideosScreen() {
   const [mode, setMode] = useState<SearchMode>("title");
   // The catalogue is the default because it answers with no browser and no key: cards with pictures and
   // the whole season list. Frontsideo stays for the cases it cannot cover.
-  const [source, setSource] = useState<VideoSource>('moviebox');
+  const [source, setSource] = useState<VideoSource>('tmdb');
   // Both kinds are searched together and no filter is offered: a TMDB search returns films and shows, and
   // each row already says which it is.
   const want: Want = 'any';

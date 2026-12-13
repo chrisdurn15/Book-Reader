@@ -7,7 +7,6 @@
 // What remains of the old capture: the memory of which CDN hosts have just refused the player, because a
 // shared CDN fails the same way twice.
 
-import { parseMovieBoxUrl, isMovieBoxUrl, movieBoxPlay } from './moviebox';
 import { resolveByApi } from './resolvers';
 import { showIdFromUrl, seasonEpisode } from './streamTarget';
 
@@ -47,7 +46,6 @@ export function forgetStream(pageUrl: string): void {
  * in favour of a direct file. Returns null when nobody offers one, which the caller reports honestly.
  */
 export async function resolveDownloadStream(pageUrl: string): Promise<ResolvedStream | null> {
-  if (isMovieBoxUrl(pageUrl)) return null;
   const id = showIdFromUrl(pageUrl);
   const se = seasonEpisode(pageUrl);
   if (!id) return null;
@@ -68,32 +66,6 @@ export async function resolveStream(pageUrl: string): Promise<ResolvedStream | n
     return cached;
   }
 
-  // The catalogue's own play page: its API answers, though every hakunaymatata edge refuses the URL itself,
-  // so the resolvers that share the catalogue from another CDN are tried first when the id is known.
-  if (isMovieBoxUrl(pageUrl)) {
-    const parts = parseMovieBoxUrl(pageUrl);
-    const carried = /[?&]tmdb=(\d+)/i.exec(pageUrl);
-    const tmdbId = carried ? carried[1] : '';
-    if (parts && tmdbId) {
-      const api = await resolveByApi(tmdbId, parts.season, parts.episode, avoidedHosts).catch(() => null);
-      if (api) {
-        const out: ResolvedStream = { url: api.url, headers: api.headers, providerId: api.providerId };
-        console.log('[play] ' + api.provider + ' for tmdb ' + tmdbId);
-        resolved.set(pageUrl, out);
-        return out;
-      }
-    }
-    if (parts) {
-      const stream = await movieBoxPlay(parts.subjectId, parts.detailPath, parts.season, parts.episode).catch(() => null);
-      if (stream) {
-        const out: ResolvedStream = { url: stream.url, headers: { Referer: 'https://movieboxhd.net/' } };
-        console.log('[play] catalogue stream for S' + parts.season + ' E' + parts.episode);
-        resolved.set(pageUrl, out);
-        return out;
-      }
-    }
-    return null;
-  }
 
   // The ordinary case: an episode URL that carries its own id and episode number.
   const id = showIdFromUrl(pageUrl);

@@ -41,3 +41,13 @@ example
 # generated native folders
 /ios
 /android
+
+# Editor / OS state
+.vs/
+.DS_Store
+
+# Scratch that must never ship
+_commit_msg.txt
+_pbtest/
+_prebuild.json
+*.log

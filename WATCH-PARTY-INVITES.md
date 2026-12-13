@@ -273,6 +273,43 @@ And in the UI, do not assert sync — **show** it: a small indicator that reads 
 *catching up*, driven by the same numbers the loop uses. A party where the app admits it is 0.4 s behind is
 trustworthy; one that silently drifts is not.
 
+### 4.3 Skipping ±10 s and scrubbing — yes, but they are shared actions
+
+The controls themselves are already designed in `PLAYER-UI-SPEC.md` (P1): **⏮10 / ⏭10** buttons in the player
+chrome, and **double-tap left / right** on the video, both on `player.seekBy(±10)`. They do **not exist in
+the code yet** — the player still hands the whole control surface to the platform (`nativeControls` is unset,
+so the system draws it) and only restores a resume position. So the answer is "yes, and here is exactly how
+they must behave once built", not "yes, it already does that".
+
+Inside a party a skip is a **shared seek**, not a local nudge:
+
+- **It publishes an absolute position**, `position = target ± 10` — not a delta. Absolute means two things:
+  a follower who is 200 ms behind never accumulates error by skipping, and two people tapping ⏭10 at the
+  same moment do not silently produce a +20 s jump for one and +10 s for the other; the newer `seq` wins and
+  everyone lands on the same place.
+- **It is applied to the room's target, not to your own playhead**, precisely so a skip cannot drag the room
+  to wherever your local drift happened to be.
+- **Everyone seeks, then the nudge closes the difference.** Each client seeks to the same absolute time but
+  lands on *its own* nearest keyframe — and two clients on different qualities can have different GOP
+  alignment, so the residue after a skip can be up to a segment. That is the "unreliable" part you expected,
+  and it is handled by the same 0.3–1.5 s rate nudge from §4.2: a few seconds of 1.02× and they are back
+  together without a second visible hitch.
+- **Say who did it.** A short toast — "Sam skipped +10 s" — because a jump nobody acknowledges reads as a
+  bug. The same toast covers seek, pause and play.
+- **Paused is free roam.** While the room is paused nothing is drifting, so dragging the scrubber locally is
+  harmless: the playhead you leave behind is published by *whoever presses play*. That is the one case where
+  a seek is genuinely local, and it needs no special mode.
+
+Two consequences worth accepting deliberately:
+
+1. **An accidental ⏭10 yanks everyone.** That is the cost of shared control, and it is socially
+   self-correcting (the same person presses ⏮10). If it proves annoying in use, a 3 s "Undo" on the toast is
+   cheap — but do not add a local-only skip, because a silent divergence is worse than a shared mistake.
+2. **"I want to rewatch that bit" is not a party action.** With shared control there is no private rewind;
+   the honest options are to pause (everyone pauses, they scrub, they all resume) or to leave the room and
+   watch alone for a while. A **⟲ Catch up** button covers the reverse case — you fell behind and want back
+   in sync now — and it is just a seek to the room's target.
+
 ---
 
 ## 5. The join flow, concretely

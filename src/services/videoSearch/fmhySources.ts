@@ -142,6 +142,68 @@ export async function noteSiteSearch(
   }
 }
 
+// Which site held the complete list for a title last time. A repeat search then starts there instead of
+// walking the list, and stops as soon as that site answers — which is what keeps a search short.
+type TitlePick = { domain: string; at: number };
+const picksFile = (FileSystem.documentDirectory ?? '') + 'fmhy-title-picks.json';
+const PICKS_MAX = 300;
+let memoryPicks: Record<string, TitlePick> | null = null;
+
+export function titleKey(title: string): string {
+  return String(title ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function readPicks(): Promise<Record<string, TitlePick>> {
+  if (memoryPicks) return memoryPicks;
+  try {
+    const info = await FileSystem.getInfoAsync(picksFile);
+    if (!info.exists) return (memoryPicks = {});
+    const raw = JSON.parse(await FileSystem.readAsStringAsync(picksFile)) as Record<string, TitlePick>;
+    return (memoryPicks = raw && typeof raw === 'object' ? raw : {});
+  } catch {
+    return (memoryPicks = {});
+  }
+}
+
+/** The site that had the complete list for this title last time, if it is still recent enough to trust. */
+export async function preferredSiteFor(title: string): Promise<string | null> {
+  const picks = await readPicks();
+  const pick = picks[titleKey(title)];
+  if (!pick) return null;
+  // Sites migrate: a pick older than a week is a hint, not a fact, so it is not used to reorder.
+  if (Date.now() - Number(pick.at) > 7 * 24 * 60 * 60 * 1000) return null;
+  return pick.domain || null;
+}
+
+/** Remembers which site answered completely for this title. */
+export async function noteTitleSite(title: string, domain: string): Promise<void> {
+  const key = titleKey(title);
+  if (!key || !domain) return;
+  const picks = { ...(await readPicks()) };
+  const previous = picks[key];
+  if (previous && previous.domain === domain) {
+    picks[key] = { domain, at: Date.now() };
+  } else {
+    picks[key] = { domain, at: Date.now() };
+  }
+  // Bound the file: oldest entries go first.
+  const entries = Object.entries(picks).sort((a, b) => a[1].at - b[1].at);
+  while (entries.length > PICKS_MAX) {
+    const [oldest] = entries.shift() as [string, TitlePick];
+    delete picks[oldest];
+  }
+  memoryPicks = picks;
+  try {
+    await FileSystem.writeAsStringAsync(picksFile, JSON.stringify(picks));
+  } catch {
+    // A hint is an optimisation; memory still holds it for this session.
+  }
+}
+
 /**
  * Sites ordered for a retry: ones that have played before first, then ones never tried, and the ones
  * that just failed last. A failed site is not worth a person's time while an unknown one might work.

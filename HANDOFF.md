@@ -60,6 +60,12 @@ then the video plays in `expo-video`. The in-app WebView overlay is only a fallb
    **Search is one search for films and shows**: the screen has no kind tabs, the archive queries both
    collections at once and labels each item from its `collection`, and the frontside path labels from
    the card's URL.
+   **It stops at the first complete source.** `coversEverything()` decides: a show needs several seasons
+   or 8+ episodes (six episodes of a seventy-three-episode show is partial), a film needs one playable
+   URL. The site that satisfies it is remembered per title in `fmhy-title-picks.json`
+   (`noteTitleSite`/`preferredSiteFor`, a week long), and the next search of that title starts there —
+   so a repeat search finishes on its first site instead of walking the list. That cache is why the
+   search does not have to be exhaustive: it is short because it remembers, not because it guesses.
 2. **Item** (`openCard` → `loadFmhyItemOnDevice`): the detail page yields
    - `episodes`: anchors carrying `?episode=` — a show's real episode list, title from `<b>` inside the
      anchor, season/episode parsed by `seasonEpisode()`;

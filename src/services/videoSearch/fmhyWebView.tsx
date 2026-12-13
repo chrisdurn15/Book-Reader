@@ -45,7 +45,16 @@ import {
   type FrontsideDetail,
   type FrontsideEpisode,
 } from './fmhyScrapeScripts';
-import { getFrontsides, getSiteKnowledge, noteSiteOutcome, noteSiteSearch, orderForRetry, profileFor } from './fmhySources';
+import {
+  getFrontsides,
+  getSiteKnowledge,
+  noteSiteOutcome,
+  noteSiteSearch,
+  noteTitleSite,
+  orderForRetry,
+  preferredSiteFor,
+  profileFor,
+} from './fmhySources';
 
 // How many frontsides to try on the device. Each one costs a page load plus render wait, so this is
 // deliberately short: the remote extractor (when configured) walks the whole list instead.
@@ -646,6 +655,26 @@ async function passChallengeIfNeeded(): Promise<void> {
   if (passed) await waitForRender(8000);
 }
 
+/**
+ * Whether a site's page actually covers the title: a show needs the whole episode list, not the one
+ * season it happens to display, and a film needs one playable URL. A source that lists six episodes of
+ * a seventy-three-episode show is not worth searching again, so this decides what gets remembered.
+ */
+function coversEverything(detail: FrontsideDetail): boolean {
+  const episodes = (detail.episodes ?? []).filter((e) => e.url && !isTrailerUrl(e.url));
+  if (episodes.length === 0) {
+    // Nothing episodic: a film is complete when there is something to play.
+    return (detail.urls ?? []).some((u) => isMediaFile(u) || /^https?:\/\//i.test(u));
+  }
+  const seasons = new Set<number>();
+  for (const ep of episodes) {
+    const se = seasonEpisode(ep.url);
+    if (se.season != null) seasons.add(se.season);
+  }
+  // Several seasons listed, or enough episodes that the list cannot be a single-season page.
+  return seasons.size >= 2 || episodes.length >= 8;
+}
+
 export async function searchFmhyOnDevice(
   query: string,
   limit = 5,
@@ -659,15 +688,24 @@ export async function searchFmhyOnDevice(
 
   // fmhy's curated list first, bundled fallback second. Cached for a day by fmhySources.
   const frontsides = await getFrontsides();
+  // A title searched before starts with the site that answered completely last time, so a repeat
+  // search finishes on its first site instead of walking the list.
+  const preferred = await preferredSiteFor(q).catch(() => null);
+  const ordered = preferred
+    ? [...frontsides].sort((a, b) => (b.domain === preferred ? 1 : 0) - (a.domain === preferred ? 1 : 0))
+    : frontsides;
+  if (preferred) log('starting with ' + preferred + ', which had "' + q + '" before');
 
   return bridge.run(async () => {
     const results: VideoResult[] = [];
     const tried: string[] = [];
     let opened = 0;
+    // Set once a site has answered with the whole title; nothing later can improve on that.
+    let complete = false;
     // Whole-search budget: typing into a box plus three URL patterns per site can add up.
     const deadline = Date.now() + 60000;
 
-    for (const fs of frontsides.slice(0, DEVICE_FRONTSIDES)) {
+    for (const fs of ordered.slice(0, DEVICE_FRONTSIDES)) {
       if (signal?.aborted || results.length >= limit || opened >= MAX_DETAIL_PAGES) break;
       if (Date.now() > deadline) break;
       // One slow site must not consume the whole-search budget: every site gets its own slice, so a
@@ -796,10 +834,20 @@ export async function searchFmhyOnDevice(
             thumb: card.thumb || detail.thumb || '',
             kind: card.kind === 'show' ? 'show' : card.kind === 'movie' ? 'movie' : detail.episodes.length > 0 ? 'show' : undefined,
           });
+          // The first site that covers the whole title is the one to use, and to come back to: nothing
+          // later in the list can beat a complete answer, so the search stops here.
+          if (coversEverything(detail)) {
+            log(fs.domain + ' has the whole of "' + q + '"; stopping the search here');
+            void noteTitleSite(q, fs.domain).catch(() => {});
+            complete = true;
+            break;
+          }
+          tried.push(fs.name + ': partial (' + detail.episodes.length + ' episodes)');
         } catch (e) {
           tried.push(fs.name + ' detail: ' + messageOf(e));
         }
       }
+      if (complete) break;
     }
 
     if (results.length === 0 && tried.length === 0) tried.push('no frontside could be loaded');

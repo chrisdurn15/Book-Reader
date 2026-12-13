@@ -1,0 +1,233 @@
+# The app's own watch party: invites, rooms, and why it beats SharePlay here
+
+Decision recorded: **no SharePlay.** The party is a first-class feature of this app, built on the transport
+measured in `WATCH-PARTY.md` (anonymous MQTT over `wss://`) and on drift correction we own. Nothing
+implemented yet — this is the design to build.
+
+---
+
+## 1. "Isn't SharePlay the easiest?" — easy to imagine, not easy to ship
+
+| | SharePlay | This app's party |
+| --- | --- | --- |
+| Native module | **yes** | **no** |
+| Apple entitlement + rebuild | **yes** | **no** |
+| Works on Android | **no** | **yes** |
+| Works outside a FaceTime call | **no** | **yes** |
+| Works when one person is on a TV / tablet | **no** (needs the call on that device) | **yes** |
+| Sync code we own | no | yes — but it is ~120 lines of pure functions |
+| Invite mechanism | the FaceTime call itself | **the one thing we have to design** (§3) |
+| Failure mode | "start a FaceTime call first" | "paste the code" |
+
+SharePlay's advantage is exactly one thing: **the invite is free, because the call already exists.** Take
+away the call and you are back to needing a way to get a code to a person — which is the whole of §3, and it
+is solvable in an afternoon in a way that `GroupActivities` is not.
+
+---
+
+## 2. What the two sides actually share (this is why the feature is small)
+
+`src/services/videoSearch/playback.ts` already defines the seam:
+
+```ts
+resolveStream(pageUrl) → { url, headers, providerId }
+```
+
+…where `pageUrl` is `vidlink.pro/tv/<tmdbId>/<season>/<episode>`. **That URL is the intent.** It carries the
+whole "what are we watching" question, and each client resolves its own signed stream from it — which is
+exactly what makes a party legal and simple (nothing is proxied, nothing is redistributed).
+
+So the party has **no new resolution logic**. The wire carries:
+
+```
+{ intent: pageUrl, position: 742.3, playing: true, at: <senderClockMs>, seq: 41 }
+```
+
+and each side calls the same `resolveStream` it already calls when a person taps an episode.
+
+---
+
+## 3. How people invite each other
+
+Four mechanisms, in the order I would build them.
+
+### 3a. Room code + the system share sheet — the default
+
+The room is a short human code; the invitation is a **message**, not a protocol.
+
+```
+Watch with me on BookReader
+Code: AMBER-7Q2
+Open: bookreader://party/AMBER-7Q2
+```
+
+- Created with `Share.share({ message })` from React Native — no dependency, works to Messages, WhatsApp,
+  Signal, Mail, AirDrop, and to the clipboard.
+- Joined with a paste field (or the deep link). The code is the only secret; `app.json` already declares
+  `"scheme": "bookreader"`, so the link form works in a built app (in Expo Go it is `exp://…`, which is fine
+  for development).
+- The code must be **long enough to be unguessable** (~12 chars base32 ≈ 60 bits) and **short enough to
+  retype** — `AMBER-7Q2-K3` is the compromise. Do not use 4-digit codes on a public broker.
+
+### 3b. The deep link carries the whole invitation — the magic one
+
+```
+bookreader://party/AMBER-7Q2K3?t=724&u=vidlink.pro%2Ftv%2F326%2F1%2F6
+```
+
+The guest does **not** search for anything. They tap the link, the app joins the room, resolves the intent,
+and seeks to `t + (now - sentAt)`. That single link is the difference between "join my party" and "join my
+party, it's Red Dwarf, season 1 episode 6, we're 12 minutes in".
+
+`expo-linking` is already a dependency; the route is a new `src/app/party.tsx` screen (or a handler in
+`videos.tsx`). Caveat worth knowing now: **custom schemes are not tappable in every app** — so the share
+message always contains the plain code as well, and the link is the bonus, not the mechanism.
+
+### 3c. A spoken passphrase — no sending at all
+
+Two people already talking (FaceTime, a call, across a room) can simply agree on three words:
+
+```
+"amber otter lantern"  →  topic = sha256("bookreader/party/v1/amber-otter-lantern")
+```
+
+Both type it, both land in the same room. Zero messaging, zero link, and a third person in the same call can
+join by hearing it. This also removes the "who do I send the code to" problem entirely, and it is the one
+mechanism that works when the two people have no messaging channel in common.
+
+### 3d. QR code — for the same room
+
+Same payload as the link, shown as a QR and scanned. Needs `expo-camera` (not currently installed), so it is
+the last of the four, and only worth it for "we're in the same house".
+
+### What not to build
+
+- **Contacts or phone-number matching.** That is a directory, i.e. a server, and it turns a local feature
+  into a privacy policy.
+- **Accounts.** A party does not need to know who anyone is. A random participant id and an optional display
+  name typed at join is enough.
+- **A hosted invite service.** The deep link and the code are already the invite; adding a redirector only
+  adds something to be down.
+
+---
+
+## 4. Two or three or eight people
+
+MQTT is pub/sub, so a room is free of the two-person limit: the topic is the room, every participant
+publishes and subscribes.
+
+- **Presence**: every client publishes `hello` on join and a small heartbeat every 6 s; the roster is the set
+  of participants heard in the last 18 s. Leave = `bye`, or just absence. Nobody owns the list, so nothing
+  can leak it.
+- **Cap**: 8. Above that the heartbeats and the "wait for me" negotiation get noisy, and a public broker
+  topic becomes a crowd.
+- **Control**: two modes — **host controls** (default: whoever created the room; their play/pause/seek is
+  authoritative) and **anyone controls** (last action wins, decided by `seq`). Show which mode is active;
+  guessing it is what makes other apps' parties infuriating.
+- **The leader is a role, not a person**: if the host's app is backgrounded for 30 s, the party promotes the
+  longest-present participant, so the room never freezes on a dead phone.
+
+---
+
+## 5. The join flow, concretely
+
+```
+A taps Play → "Watch together" → the room is created, the player pauses at 12:04
+A shares:  "Code AMBER-7Q2K3 · bookreader://party/…?t=724&u=…"
+
+B taps the link (or pastes the code)
+B's app: joins the topic, sends hello, receives full state
+B resolves the intent locally  →  "Getting it ready…"  →  seeks to 12:04 + elapsed
+B's roster shows two people; A's roster shows two people
+Either presses play → both play, within 300 ms
+```
+
+If B's resolver fails (a 429, or their network is refused by the CDN): B stays in the room, says *"my side
+couldn't reach this one"*, and A keeps watching. **The room never freezes because one person cannot play** —
+that is the single most important behaviour, because on different networks it will happen.
+
+---
+
+## 6. Messages (all small JSON, unknown fields ignored so versions can differ)
+
+| Message | Fields | Sent by |
+| --- | --- | --- |
+| `hello` | `id`, `name?`, `v` | joiner |
+| `state` | `intent`, `position`, `playing`, `at`, `seq`, `host`, `mode` | leader, on change + every 2 s |
+| `ping` / `pong` | `t0` / `t0`, `t1`, `t2` | anyone, for clock offset |
+| `roster` | `ids[]` | anyone, every 6 s (derived, never edited) |
+| `bye` | `id` | leaver |
+| `intent` | `intent`, `position: 0` | leader, when the episode changes |
+
+`seq` is monotonic per sender: a follower applies a state only if `seq` is newer, which is what keeps a
+public broker's out-of-order delivery from making the picture jump backwards.
+
+---
+
+## 7. Security on a public broker, without a server
+
+1. **Topic derivation**: publish to `bookreader/party/v1/<sha256(secret)[:16]>`, not to the code itself. The
+   broker sees an opaque string; the code never crosses the wire.
+2. **Seal the payloads** (optional, phase 2): encrypt each message with the XSalsa20-Poly1305 primitive
+   already ported for VidLink's token (`SOURCE-TRACE.md`), keyed from the same secret. Then the broker
+   carries ciphertext, and a stranger who guesses the topic learns nothing. ~80 lines of pure JS, no
+   dependency, and the algorithm is already in the repo.
+3. **Nothing sensitive on the wire** either way: no titles, no URLs, no file sizes — an `intent` (an id and
+   two numbers), a position, a boolean.
+4. **Room lifetime** is the last heartbeat: no server means nothing to expire, so the invite link must say
+   *"that party has ended"* when a guest arrives to silence, and offer to start a fresh one with the same
+   intent.
+5. **Broker list with health**, not a constant: `ntfy.sh`'s certificate was expired when measured
+   (`WATCH-PARTY.md` §3), so the transport reads a list and demotes what fails — the same rule
+   `sources-policy.ts` already implements for providers.
+
+---
+
+## 8. What it adds to the app
+
+| File | Role |
+| --- | --- |
+| `src/services/party/transport.ts` | MQTT-over-`wss` on React Native's own WebSocket (about 40 lines of packet code, proven in `WATCH-PARTY.md`), broker list + health |
+| `src/services/party/room.ts` | create/join, code and passphrase derivation, roster, `seq`, host promotion |
+| `src/services/party/sync.ts` | **pure functions**: clock offset from ping/pong, target position, drift decision (`seek` / `rate` / `ignore`), leader election. Testable without a phone |
+| `src/components/PartySheet.tsx` | Start / Join, the code, the share button, the roster, "wait for me", host/anyone toggle |
+| `src/app/party.tsx` | the deep-link landing route |
+| `src/app/videos.tsx` | wire `timeUpdate`, `playingChange`, `statusChange`, `playToEnd` to `sync.ts`; `intent` comes from the URL it already plays |
+
+`sync.ts` is where the feature's quality lives, and it should be the only file with tests:
+`targetPosition(state, now, offset)`, `driftAction(current, target)` returning `seek` / `rate` / `ignore`, and `pickHost(roster)`.
+
+---
+
+## 9. Phases
+
+| Phase | Ships | Needs |
+| --- | --- | --- |
+| **P0** | "Watch together" deep link: one presses play, shares a link, the other lands at the same timestamp and presses play | nothing — no network, no broker |
+| **P1** | The room: code/passphrase, roster, play/pause/seek sync with drift correction, "my side couldn't reach it" | the public broker |
+| **P2** | Sealed payloads, host promotion, wait-for-me, 3+ people polish | the crypto port |
+| **P3** | Optional durability (Firebase/Supabase behind the same interface) if rooms must survive a bad relay | a project + keys |
+
+SharePlay is not on this list. If it is ever wanted it becomes a *fourth* entry point into the same room
+model, not a foundation.
+
+## 10. Acceptance criteria
+
+1. Two devices, **different networks**, join a room in under 10 s.
+2. After 5 minutes of playback, drift is **under 0.5 s** without a visible seek.
+3. A pause or seek on one device reaches the other in **under 300 ms** on a good network.
+4. One side's resolver failing **does not** pause or desync the other.
+5. A third person joining 10 minutes late lands in sync within one second of resolving.
+6. Killing the host's app hands control to another participant within 30 s; the room keeps playing.
+7. Closing the app leaves the room cleanly (`bye`), and the other side's roster updates within 18 s.
+8. No title, URL or account leaves the device unsealed.
+
+## 11. Risks
+
+1. **RN's WebSocket + the `mqtt` subprotocol** is the one unverified link (the round trip was proven from
+   desktop Python) — check it on a device before P1.
+2. **Clock skew** on some devices is large enough that offset re-estimation every 30 s is not optional.
+3. **Public-broker abuse** is real; long codes and sealed payloads are the answer, not auth.
+4. **Both sides must resolve** — a party is co-watching, not a guarantee that everyone can play.
+5. **Battery**: 2 s heartbeats for a two-hour film cost real power; heartbeat only while the player is
+   visible and audible, back off to 6 s when nothing has changed.

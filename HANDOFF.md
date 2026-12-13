@@ -120,6 +120,7 @@ button is the way in from books.
 | `CARD-TO-PLAYBACK.md` | How a card becomes a stream: TMDB cards already carry the id (10/10 resolved), JustWatch cards need one title+year lookup (3/3), shows→vidlink and films→vixsrc, and a shelf must never resolve eagerly (a burst earns 429). **Not implemented** |
 | `TITLE-CARDS-SERVICES.md` | The finished service list: codes come from JustWatch's own `packages(country)` catalogue (353 US, 162 GB, 80 AU…), with 42 services verified by querying them, the regional set, the TMDB fallback for Freevee/Crackle, and corrections to the tier codes (`ppp`/`ppe`, `pct` vs `pcp`). **Not implemented** |
 | `WATCH-PARTY.md` | Two people on different networks, same video, no server of ours: anonymous MQTT over `wss://` proven round-trip (emqx/hivemq), the leader/follower protocol with clock offset and rate-nudge drift correction, the deep-link loose-sync fallback, and SharePlay as the last phase (iOS-only, native module, shares the session and never the FaceTime media). **Not implemented** |
+| `WATCH-PARTY-INVITES.md` | The party as a foundation: no SharePlay, `resolveStream(pageUrl)` as the shared intent, and the four invite mechanisms (room code + share sheet, deep link with the timestamp, a spoken passphrase that derives the topic, QR), plus multi-party rules and the sealed-payload option. **Not implemented** |
 
 ## What only a device can verify
 

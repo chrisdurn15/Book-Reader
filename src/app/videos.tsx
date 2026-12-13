@@ -56,6 +56,8 @@ const SOURCES: { key: VideoSource; label: string }[] = [
   { key: 'fmhy', label: 'Frontsideo' },
 ];
 type Row = { type: 'season'; season: number | null; eps: Episode[] } | { type: 'ep'; ep: Episode };
+// Search results, grouped by the site that listed them.
+type ResultRow = { type: 'site'; name: string; count: number } | { type: 'result'; r: VideoResult };
 
 function hostOfUrl(url: string): string {
   const m = url.match(/^https?:\/\/([^/?#]+)/i);
@@ -380,6 +382,24 @@ export default function VideosScreen() {
   }, []);
 
   const savedByKey = useMemo(() => new Map(saved.map((s) => [s.key, s])), [saved]);
+
+  // Results grouped by the site that listed them: the same title from two sites does not play equally
+  // well, so which one a row came from is worth seeing. Archive results carry no source and stay flat.
+  const resultRows = useMemo((): ResultRow[] => {
+    const groups = new Map<string, VideoResult[]>();
+    for (const r of results) {
+      const key = r.source || '';
+      const list = groups.get(key);
+      if (list) list.push(r);
+      else groups.set(key, [r]);
+    }
+    const out: ResultRow[] = [];
+    for (const [name, list] of groups) {
+      if (name) out.push({ type: 'site', name, count: list.length });
+      for (const r of list) out.push({ type: 'result', r });
+    }
+    return out;
+  }, [results]);
 
   function runSearch(q: string, nextPage = 1, src: VideoSource = source) {
     setLoading(true);
@@ -937,34 +957,52 @@ export default function VideosScreen() {
             />
           ) : (
             <FlatList
-              data={results}
-              keyExtractor={(r) => r.id}
+              data={resultRows}
+              keyExtractor={(row) => (row.type === 'site' ? 'site:' + row.name : row.r.id)}
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
               onEndReachedThreshold={0.6}
               onEndReached={() => {
                 if (!loading && results.length > 0 && results.length < total) void runSearch(query, page + 1);
               }}
-              renderItem={({ item: r }) => (
-                <Pressable onPress={() => void openItem(r.id)} style={[styles.resultRow, { borderColor: theme.muted + '22' }]}>
-                  <Image source={r.thumb ? { uri: r.thumb } : undefined} style={[styles.thumb, { backgroundColor: theme.bar }]} resizeMode="cover" />
-                  <View style={{ flex: 1 }}>
-                    <Text numberOfLines={2} style={{ color: theme.text, fontWeight: '600', fontSize: 15 }}>
-                      {r.title}
+              renderItem={({ item: row }) =>
+                row.type === 'site' ? (
+                  <View style={[styles.siteHeader, { borderColor: theme.muted + '33' }]}>
+                    <Text numberOfLines={1} style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>
+                      {row.name}
                     </Text>
-                    <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 13, marginTop: 3 }}>
-                      {[
-                        r.kind === 'show' ? 'Show' : r.kind === 'movie' ? 'Film' : '',
-                        r.year,
-                        r.runtime,
-                        r.publicDomain ? 'Public domain' : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
+                    <Text style={{ color: theme.muted, fontSize: 12 }}>
+                      {row.count === 1 ? '1 result' : row.count + ' results'}
                     </Text>
                   </View>
-                </Pressable>
-              )}
+                ) : (
+                  <Pressable
+                    onPress={() => void openItem(row.r.id)}
+                    style={[styles.resultRow, { borderColor: theme.muted + '22' }]}
+                  >
+                    <Image
+                      source={row.r.thumb ? { uri: row.r.thumb } : undefined}
+                      style={[styles.thumb, { backgroundColor: theme.bar }]}
+                      resizeMode="cover"
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text numberOfLines={2} style={{ color: theme.text, fontWeight: '600', fontSize: 15 }}>
+                        {row.r.title}
+                      </Text>
+                      <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 13, marginTop: 3 }}>
+                        {[
+                          row.r.kind === 'show' ? 'Show' : row.r.kind === 'movie' ? 'Film' : '',
+                          row.r.year,
+                          row.r.runtime,
+                          row.r.publicDomain ? 'Public domain' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </Text>
+                    </View>
+                  </Pressable>
+                )
+              }
               ListHeaderComponent={
                 !query.trim() && results.length > 0 ? (
                   <Text style={[styles.label, { color: theme.muted }]}>MOST WATCHED</Text>
@@ -1046,6 +1084,8 @@ const styles = StyleSheet.create({
   thumb: { width: 88, height: 62, borderRadius: 6 },
   itemTitle: { fontSize: 22, fontWeight: '700' },
   seasonRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingTop: 22, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  // The site a group of results came from.
+  siteHeader: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', paddingHorizontal: 18, paddingTop: 20, paddingBottom: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   epRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   smallBtn: { paddingVertical: 7, paddingHorizontal: 12, borderRadius: 8 },
   video: { width: '100%', aspectRatio: 16 / 9 },

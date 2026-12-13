@@ -887,6 +887,8 @@ export async function searchFmhyOnDevice(
             // The poster the site's own card showed: without it the row is blank.
             thumb: poster,
             kind: card.kind === 'show' ? 'show' : card.kind === 'movie' ? 'movie' : detail.episodes.length > 0 ? 'show' : undefined,
+            // Grouped by this in the list, because the same title on two sites does not play the same.
+            source: fs.name || fs.domain,
           });
           // One good card from this site is enough; the next site may have more episodes, so the
           // search carries on and the listing with the most episodes is the one returned first.

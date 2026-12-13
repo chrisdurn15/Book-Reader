@@ -17,6 +17,9 @@ export type VideoResult = {
   // What this is, so one search can list films and shows together and still label each row. Unset
   // when nothing knows: the archive says so through its collection, a frontside through its URL.
   kind?: 'movie' | 'show';
+  // Which site listed it, so results can be grouped by source: the same title can come from several and
+  // they do not play equally well.
+  source?: string;
 };
 
 export type Episode = {

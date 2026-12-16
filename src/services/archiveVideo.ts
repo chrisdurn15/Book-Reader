@@ -511,21 +511,40 @@ async function writeSaved(list: SavedVideo[]) {
 const prefsFile = (FileSystem.documentDirectory ?? '') + 'video-prefs.json';
 export type VideoPrefs = {
   autoplay: boolean;
-  /** Keep playing when the app goes to the background. Needs the native flags; see app.json. */
+  /**
+   * Keep playing when the app goes to the background, and shrink into the system's picture-in-picture window.
+   * On by default: leaving a film mid-scene and coming back to a stopped player loses a place nobody chose to lose.
+   * Needs the native flags — see the expo-video plugin in app.json.
+   */
   background: boolean;
 };
+
+/** Bumped when a stored preference needs re-reading. 2 = `background` turned on by default. */
+const PREFS_VERSION = 2;
+
+const DEFAULT_PREFS: VideoPrefs = { autoplay: true, background: true };
 
 export async function loadVideoPrefs(): Promise<VideoPrefs> {
   try {
     const info = await FileSystem.getInfoAsync(prefsFile);
-    if (info.exists) return { autoplay: true, background: false, ...JSON.parse(await FileSystem.readAsStringAsync(prefsFile)) };
+    if (info.exists) {
+      const stored = JSON.parse(await FileSystem.readAsStringAsync(prefsFile)) as Partial<VideoPrefs> & {
+        version?: number;
+      };
+      // A version-1 file was written while the default was *off*, so a stored `false` there means "never touched
+      // it" at least as often as it means "turned it off" — `toggleAutoplay` saved both fields at once. Adopting the
+      // new default once, at the version boundary, honours the request without guessing per field. Anything saved
+      // from here carries the version, so a `false` from then on is a real choice and is left alone.
+      const migrated = (stored.version ?? 1) < PREFS_VERSION ? { ...stored, background: true } : stored;
+      return { ...DEFAULT_PREFS, ...migrated };
+    }
   } catch {}
-  return { autoplay: true, background: false };
+  return { ...DEFAULT_PREFS };
 }
 
 export async function saveVideoPrefs(prefs: VideoPrefs) {
   try {
-    await FileSystem.writeAsStringAsync(prefsFile, JSON.stringify(prefs));
+    await FileSystem.writeAsStringAsync(prefsFile, JSON.stringify({ ...prefs, version: PREFS_VERSION }));
   } catch {}
 }
 

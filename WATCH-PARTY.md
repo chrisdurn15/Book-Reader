@@ -4,6 +4,12 @@ Answer: **yes, and there are three designs that need no server you run** — plu
 exists but is Apple-only and means something narrower than it sounds. Everything below was measured today,
 not assumed.
 
+> **Status: P0 and P1 are built.** The transport in §3 and the protocol in §4 live in `src/services/party/`
+> (`mqtt.ts`, `transport.ts`, `room.ts`, `useParty.ts`), with the arithmetic in `sync.ts`. What remains unproven is
+> the one thing §8.1 flagged: **React Native's `WebSocket` carrying the `mqtt` subprotocol on a device.** The round
+> trip has been exercised from Node against `broker.emqx.io` — two rooms, real state, real clock offset — which is
+> the packet code and the protocol, not the phone's socket.
+
 ---
 
 ## 1. The FaceTime answer first, because it is the one with a catch
@@ -140,20 +146,25 @@ pressing play/pause/seek; last action wins.
 
 ## 6. Three phases, cheapest first
 
-**P0 — loose sync, no infrastructure at all (a day).**
+**P0 — loose sync, no infrastructure at all (a day).** *Built.*
 A "Share this moment" action that produces a deep link `?room=<code>&t=<seconds>&tmdb=<id>&s=&e=`. Either
 side opens it, the app seeks to `t` **at the moment they press play**, then normal playback. No realtime
 channel, no broker, no accounts; the two are within a few seconds by construction. This is also the fallback
 when a broker is unreachable, so it is not wasted work.
 
-**P1 — the room (verified transport).**
+**P1 — the room (verified transport).** *Built.*
 `party.ts`: `createRoom()`, `joinRoom(code)`, `publish(state)`, `onState(cb)`, with the §4 protocol, over
 `wss://` MQTT with a broker list. UI: a room code, a share sheet, and four buttons (Play/Pause, seek ±10,
 "wait for me", leave). Nothing native.
 
-**P2 — durability.**
+The "wait for me" toggle and the ±10 buttons are **not** built: the player has no custom chrome yet
+(`PLAYER-UI-SPEC.md` P1), and a skip is published as an absolute position by the same path a seek uses, so the
+shared-control behaviour exists even though the button does not.
+
+**P2 — durability.** *Partly built.*
 If rooms must survive a flaky broker, move the same messages to Firebase RTDB or Supabase (both JS-only,
-both free-tier) behind the same `party.ts` interface — the protocol does not change.
+both free-tier) behind the same `party.ts` interface — the protocol does not change. The 2 h cap and its
+one-shot extension are in; sealed payloads are not.
 
 **P3 — SharePlay.**
 Only if both users are on iPhone and the experience matters enough to take a native module, a rebuild and

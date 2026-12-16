@@ -9,12 +9,18 @@
 
 import { resolveByApi } from './resolvers';
 import { showIdFromUrl, seasonEpisode } from './streamTarget';
+import { resolveViaProxy, usingStreamProxy } from './webProxy';
 
 export type ResolvedStream = {
   url: string;
   headers: Record<string, string> | undefined;
   // The registry id behind the stream, so a refusal by the player can be recorded against it.
   providerId?: string;
+  /**
+   * Set when the answer is a playlist but the URL does not say so — which is the norm here: vixsrc's playlists have
+   * no `.m3u8` extension, and a proxied URL is `/playlist?url=…`, which has no extension at all.
+   */
+  kind?: 'hls' | 'file';
 };
 
 // Stream hosts this app's own player has been refused by. Skipped when a stream is read again, because a
@@ -29,6 +35,25 @@ export function avoidStreamHost(host: string): void {
     if (first) avoidedHosts.delete(first);
   }
   console.log('[play] not asking ' + host + ' again this session');
+}
+
+/**
+ * Providers whose *stream* the player refused this session — as distinct from the hosts above.
+ *
+ * This exists because the retry after a refusal used to re-resolve and be handed the same provider again. Measured on
+ * `vidlink.pro`: its API answers happily, its CDN answers **429**, and the retry therefore produced an identical
+ * failure with no fallback. Naming the provider lets the proxy skip it and ask the other one, which is the entire
+ * reason there are two.
+ */
+const avoidedProviders = new Set<string>();
+
+export function avoidProvider(id: string): void {
+  const name = String(id ?? '')
+    .trim()
+    .toLowerCase();
+  if (!name) return;
+  avoidedProviders.add(name);
+  console.log('[play] not asking ' + name + ' again this session');
 }
 
 const resolved = new Map<string, ResolvedStream>();
@@ -66,6 +91,25 @@ export async function resolveStream(pageUrl: string): Promise<ResolvedStream | n
     return cached;
   }
 
+  // The web build has no way to reach these providers itself — see `webProxy.ts` — so when a proxy is configured it
+  // is asked first. It resolves *and* rewrites the URL through itself, because the browser cannot attach the headers
+  // the CDN wants. A proxy that is down returns null and this falls through to the ordinary path, so nothing here is
+  // a hard dependency.
+  if (usingStreamProxy) {
+    const proxied = await resolveViaProxy(pageUrl, [...avoidedProviders]);
+    if (proxied) {
+      const out: ResolvedStream = {
+        url: proxied.url,
+        headers: undefined,
+        providerId: proxied.provider,
+        kind: proxied.kind,
+      };
+      console.log('[play] via the local proxy: ' + proxied.provider + ' (' + proxied.kind + ')');
+      resolved.set(pageUrl, out);
+      return out;
+    }
+    console.log('[play] the proxy did not answer; asking the providers directly');
+  }
 
   // The ordinary case: an episode URL that carries its own id and episode number.
   const id = showIdFromUrl(pageUrl);

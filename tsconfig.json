@@ -16,7 +16,8 @@
     ".expo",
     ".next",
     ".turbo",
-    "server"
+    "server",
+    "tools"
   ],
   "include": [
     "**/*.ts",

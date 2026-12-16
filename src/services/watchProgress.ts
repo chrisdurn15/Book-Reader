@@ -133,10 +133,28 @@ export async function flushProgress(): Promise<void> {
   await flush();
 }
 
-/** What is worth showing on the shelf: anything started and not finished, newest first. */
+/**
+ * What is worth showing on the shelf: one card per thing, newest first.
+ *
+ * **One card per show, not one per episode.** Half-watching three episodes of the same series used to fill the shelf
+ * with three nearly identical posters, which reads as a bug and pushes everything else off. The most recently watched
+ * episode stands for the show — `loadProgress` already sorts newest first, so the first entry seen for an item is the
+ * one to keep.
+ *
+ * The dedupe lives here and not in `loadProgress`, because the per-episode entries are still needed: opening an
+ * episode has to find *its* resume position, and only the shelf wants the show-level view.
+ */
 export async function continueWatching(): Promise<WatchEntry[]> {
   const entries = await loadProgress();
-  return entries.filter((e) => e.upNext || e.positionSec >= MIN_SECONDS);
+  const worth = entries.filter((e) => e.upNext || e.positionSec >= MIN_SECONDS);
+  const seen = new Set<string>();
+  const oneEach: WatchEntry[] = [];
+  for (const entry of worth) {
+    if (seen.has(entry.itemId)) continue;
+    seen.add(entry.itemId);
+    oneEach.push(entry);
+  }
+  return oneEach;
 }
 
 export async function forgetProgress(key: string): Promise<void> {

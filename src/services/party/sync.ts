@@ -34,14 +34,22 @@ export function createSecret(random: () => number = Math.random): string {
   return groups.join('-');
 }
 
-/** "amber-7q2 k3" and "AMBER7Q2K3" are the same room; the dashes are for reading, not for matching. */
+/**
+ * "amber7q2-kk3p" and "AMBE-R7Q2-KK3P" are the same room; the dashes are for reading, not for matching.
+ *
+ * Note what this deliberately does **not** do: shorten the input to the first twelve characters. That was the
+ * obvious way to "clean" a code, and it is a trap — a thirteen-character code then becomes a *different, valid*
+ * code, so a misread character silently drops a person into the wrong room, where they sit waiting for somebody
+ * who is in the other one. Too long is refused instead (`isWellFormedCode`), which is a message a person can act
+ * on.
+ */
 export function normaliseCode(input: string): string {
   const clean = String(input ?? '')
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '');
   const groups: string[] = [];
   for (let i = 0; i < clean.length; i += GROUP_LEN) groups.push(clean.slice(i, i + GROUP_LEN));
-  return groups.slice(0, CODE_GROUPS).join('-');
+  return groups.join('-');
 }
 
 export function isWellFormedCode(input: string): boolean {
@@ -60,9 +68,16 @@ export function passphraseRoom(words: string): string {
 // ---------------------------------------------------------------------------------------------
 // The invitation
 
+/** A short id for one participant: six characters, so "who is in the room" reads as names, not as hashes. */
+export function createParticipantId(random: () => number = Math.random): string {
+  let out = '';
+  for (let i = 0; i < 6; i++) out += ALPHABET[Math.floor(random() * ALPHABET.length) % ALPHABET.length];
+  return out;
+}
+
 export type PartyInvite = {
   code: string;
-  /** The item to open, in this app's own id space. */
+  /** The item to open, in this app's own id space. Empty when the invitation is a bare code. */
   itemId: string;
   season: number | null;
   episode: number | null;
@@ -70,6 +85,8 @@ export type PartyInvite = {
   positionSec: number;
   /** Sent when the party was created, so a stale link can say how stale it is. */
   sentAt: number;
+  /** Whether the sender's player was running, so a guest does not auto-play into a paused room. */
+  playing: boolean;
 };
 
 const SCHEME = 'bookreader://party';
@@ -82,24 +99,45 @@ export function partyLink(invite: PartyInvite): string {
     invite.episode != null ? 'e=' + invite.episode : '',
     't=' + Math.max(0, Math.round(invite.positionSec)),
     'at=' + invite.sentAt,
+    invite.playing ? 'p=1' : '',
   ]
     .filter(Boolean)
     .join('&');
   return SCHEME + '/' + invite.code + '?' + query;
 }
 
-/** The message that is actually shared: the code readable, the link as the bonus, per §3a. */
+/**
+ * The message that is actually shared: the code readable, the link as the bonus, per §3a.
+ *
+ * The code comes first and is called out as usable on its own, because it is the only half that survives a
+ * platform which will not open a custom scheme — which is exactly Windows talking to an iPhone, where the link
+ * arrives as inert text.
+ */
 export function shareMessage(invite: PartyInvite, title?: string): string {
   const what = title ? title : 'something';
   return [
     'Watch ' + what + ' with me on Book Reader',
     '',
     'Code: ' + invite.code,
+    'Tap the link, or type that code under Watch together.',
+    '',
     partyLink(invite),
   ].join('\n');
 }
 
-/** Accepts a full link, a bare query, or nothing useful — returns null rather than throwing. */
+/**
+ * The shortest invitation: the room and nothing else.
+ *
+ * This is what a QR code carries. Deliberately not the full invite with an item and a timestamp — a QR sits on a screen
+ * next to a ticking playhead, so it would otherwise be regenerated every time the position changed, and the room's own
+ * state answers "what are we watching, and where" the moment the guest joins: fresher than any timestamp baked into an
+ * image.
+ */
+export function partyCodeLink(code: string): string {
+  return SCHEME + '/' + normaliseCode(code);
+}
+
+/** Accepts a full link, a bare code, or nothing useful — returns null rather than throwing. */
 export function parseInvite(input: string | Record<string, unknown>): PartyInvite | null {
   let code = '';
   let query = '';
@@ -107,9 +145,16 @@ export function parseInvite(input: string | Record<string, unknown>): PartyInvit
   if (typeof input === 'string') {
     const url = input.trim();
     const match = /party\/([A-Za-z0-9-]+)(?:\?(.*))?$/.exec(url);
-    if (!match) return null;
-    code = normaliseCode(match[1]);
-    query = match[2] ?? '';
+    if (!match) {
+      // Not a link at all — it may still be the code somebody read out loud or pasted. That case used to be
+      // refused, which made the "Code:" line in the share message decoration; the room's live state carries
+      // the intent, so a code alone is a complete invitation once a broker is involved.
+      if (!isWellFormedCode(url)) return null;
+      code = normaliseCode(url);
+    } else {
+      code = normaliseCode(match[1]);
+      query = match[2] ?? '';
+    }
   } else {
     code = normaliseCode(String(input.code ?? ''));
     query = Object.entries(input)
@@ -120,8 +165,10 @@ export function parseInvite(input: string | Record<string, unknown>): PartyInvit
 
   if (!isWellFormedCode(code)) return null;
   const params = new URLSearchParams(query);
+  // An empty item id is a legitimate invitation: "join this room, it will tell you what to play". A link that
+  // carries one still lands the guest before the first state message arrives (§3b.1, the third thing a link
+  // carries).
   const itemId = params.get('i') ?? '';
-  if (!itemId) return null;
   const season = params.get('s');
   const episode = params.get('e');
   return {
@@ -131,6 +178,7 @@ export function parseInvite(input: string | Record<string, unknown>): PartyInvit
     episode: episode != null ? Number(episode) : null,
     positionSec: Number(params.get('t') ?? 0) || 0,
     sentAt: Number(params.get('at') ?? 0) || Date.now(),
+    playing: params.get('p') === '1',
   };
 }
 

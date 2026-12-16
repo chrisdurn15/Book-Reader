@@ -3,24 +3,38 @@
 Decision recorded: **no SharePlay.** The party is a first-class feature of this app, built on the transport
 measured in `WATCH-PARTY.md` (anonymous MQTT over `wss://`) and on drift correction we own.
 
-> **Status: P0 built, P1+ not.** Two files, both small, and one of them holds the tests.
+> **Status: P0 and P1 built. P2 is partial (the 2 h cap and its one-shot extension are in; sealed payloads are not).
+> P3 open.**
 >
 > `src/services/party/sync.ts` is §4.1 and §4.2 as pure functions with no imports: room-code creation and
-> normalising, the invitation and its share message, `parseInvite` for both a URL and a route's params, NTP clock
-> offset from ping/pong, `targetPosition`, and `driftAction` — nothing under 300 ms, a 0.98/1.02 rate nudge for
-> 0.3–1.5 s, a seek only past 1.5 s because a seek lands on a keyframe and is measured in seconds. Also the 2 h
-> cap, the 18 s presence timeout and the one-shot extend. **25 assertions run under plain node**, one of which
-> confirms the design's own prediction: with one-way delays of 51 and 53 ms and identical clocks the offset
-> estimate is **−1 ms**, half the path asymmetry.
+> normalising, the invitation and its share message, `parseInvite` for a URL, a route's params **or a bare code**, NTP
+> clock offset from ping/pong, `targetPosition`, and `driftAction` — nothing under 300 ms, a 0.98/1.02 rate nudge for
+> 0.3–1.5 s, a seek only past 1.5 s because a seek lands on a keyframe and is measured in seconds. Also the 2 h cap,
+> the 18 s presence timeout and the one-shot extend.
 >
-> `src/app/party/[code].tsx` is the landing route — it parses the link and hands item, episode and timestamp to
-> the videos screen, which does the rest with machinery it already had. "Watch together" in the player shares a
-> code and a link through the system sheet.
+> `src/services/party/room.ts` is **the room** — the thing this document used to say was honestly not built. No owner,
+> shared control, `seq` monotonic per sender, a roster derived from presence rather than edited, leadership handed to
+> the lowest present id when the last actor goes quiet. It rides `transport.ts` (a broker list with health, the same
+> rule `sources-policy.ts` applies to providers) over `mqtt.ts`, which is MQTT 3.1.1 written by hand on React Native's
+> own `WebSocket` — no library, no native module, nothing to rebuild.
 >
-> **Honestly not built: the room.** No broker, no roster, no shared control, no `seq` — so the guest lands at the
-> right moment once and then watches alone. That is P0's scope exactly, and the transport in §8 (MQTT over React
-> Native's WebSocket) is the piece §11.1 flags as unverified on a device, so it needs a phone before it needs
-> more code.
+> `src/services/party/useParty.ts` binds that to the player: a 1 Hz loop, a suppression window after every write of
+> its own, and local actions detected from the playhead rather than hooked, because the platform still draws the
+> controls. `src/components/PartySheet.tsx` is the interface, `src/app/party/[code].tsx` is the landing route.
+>
+> **What was proven, and how.** Two `PartyRoom` instances against `broker.emqx.io`, from Node: both reach `live`, the
+> host's intent arrives intact, the measured clock offset is −2 ms, the roster shows both, a pause from the host
+> reaches the guest at the host's position, and a playing target advances with the clock. The packet codec is
+> byte-exact and reassembles packets split across frames.
+>
+> **What is still unverified: React Native's `WebSocket` with the `mqtt` subprotocol on a device** — §11.1, unchanged.
+> The round trip is proven from a desktop Node runtime, which is one step closer than the original Python sockets and
+> still not a phone.
+>
+> Four P0 defects were found and fixed while building P1 — a dropped `sentAt`, a host that never paused, a missing
+> `playing` flag, and `playEpisode` overwriting the party's seek with a resume position. `HANDOFF.md` lists them.
+> One more was found by the tests: `normaliseCode` used to **truncate** to twelve characters, which turned a
+> thirteen-character code into a different valid room.
 
 ---
 
@@ -439,13 +453,16 @@ model, not a foundation.
 
 ## 11. Risks
 
-1. **RN's WebSocket + the `mqtt` subprotocol** is the one unverified link (the round trip was proven from
-   desktop Python) — check it on a device before P1.
+1. **RN's WebSocket + the `mqtt` subprotocol** is the one unverified link. It has since been proven from a Node
+   runtime (which has a spec-compliant `WebSocket`) against `broker.emqx.io`, so the *protocol* is no longer in
+   doubt — only the phone's socket is. Check it on a device before shipping; this is the first thing to test and it
+   is one button press.
 2. **Clock skew** on some devices is large enough that offset re-estimation every 30 s is not optional.
 3. **Public-broker abuse** is real; long codes and sealed payloads are the answer, not auth.
 4. **Both sides must resolve** — a party is co-watching, not a guarantee that everyone can play.
 5. **Battery**: 2 s heartbeats for a two-hour film cost real power; heartbeat only while the player is
-   visible and audible, back off to 6 s when nothing has changed.
+   visible and audible, back off to 6 s when nothing has changed. *Built as a flat 2 s heartbeat that fires only
+   from the room's current actor, and only while it is playing — the back-off above is still open.*
 
 ---
 

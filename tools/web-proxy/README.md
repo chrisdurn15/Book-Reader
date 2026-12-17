@@ -25,12 +25,21 @@ through itself, attaching the headers the browser is not allowed to send.
 
 Needs Node 22.6+ for `--experimental-strip-types` (it imports a `.ts` file). No dependencies, nothing to install.
 
-```bash
-# terminal 1
-node --experimental-strip-types tools/web-proxy/server.ts
+One command, both processes — the proxy starts with the web app and stops with it:
 
-# terminal 2
-npx expo start --web
+```bash
+npm run web
+```
+
+That is `node tools/web-proxy/dev.mjs`, which spawns the proxy and `expo start --web` together, forwards
+your arguments (`npm run web -- --clear`), and takes the proxy down when Expo exits. If 8090 is already
+taken the proxy exits and the app still runs — fewer providers, not a broken screen.
+
+The two halves can still be run separately:
+
+```bash
+npm run proxy   # node --experimental-strip-types tools/web-proxy/server.ts
+npm run web:app # expo start --web
 ```
 
 **No environment variable is needed.** The web build assumes `http://localhost:8090` and proves it by asking; if

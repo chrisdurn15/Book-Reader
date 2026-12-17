@@ -47,7 +47,9 @@
     "reset-project": "node ./scripts/reset-project.js",
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "web": "expo start --web",
+    "web": "node tools/web-proxy/dev.mjs",
+    "web:app": "expo start --web",
+    "proxy": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types tools/web-proxy/server.ts",
     "lint": "expo lint"
   },
   "private": true

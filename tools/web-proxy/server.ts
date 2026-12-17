@@ -307,5 +307,5 @@ const server = createServer((req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log('[proxy] listening on http://' + HOST + ':' + PORT);
-  console.log('[proxy] start the app with EXPO_PUBLIC_STREAM_PROXY=http://localhost:' + PORT);
+  console.log('[proxy] the web build assumes this address; `npm run web` starts both.');
 });

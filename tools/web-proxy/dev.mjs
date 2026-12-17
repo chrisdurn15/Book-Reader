@@ -74,16 +74,42 @@ function quote(arg) {
 process.on('SIGINT', () => shutdown(0));
 process.on('SIGTERM', () => shutdown(0));
 
+const PORT = Number(process.env.PORT ?? 8090);
+
+/**
+ * Is a proxy already listening?
+ *
+ * This is not politeness: on Windows a force-killed parent leaves its children running, so the next
+ * `npm run web` would spawn a second proxy that dies with EADDRINUSE and prints a stack trace. If one is
+ * already up — from an earlier session, or from `npm run proxy` in another window — use it.
+ */
+async function proxyAlreadyRunning() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 800);
+  try {
+    const res = await fetch(`http://127.0.0.1:${PORT}/health`, { signal: controller.signal });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 console.log('[dev] proxy: node --experimental-strip-types tools/web-proxy/server.ts');
 console.log('[dev] app:   npx expo start --web ' + process.argv.slice(2).join(' '));
 
 // The flag silences Node's "this package has no type" warning: server.ts is an ES module and the
 // repository's package.json is CommonJS by omission, which is not something to change for Expo's sake.
-start('proxy', process.execPath, [
-  '--disable-warning=MODULE_TYPELESS_PACKAGE_JSON',
-  '--experimental-strip-types',
-  'tools/web-proxy/server.ts',
-]);
+if (await proxyAlreadyRunning()) {
+  console.log(`[dev] a proxy is already listening on :${PORT} — using it, not starting another.`);
+} else {
+  start('proxy', process.execPath, [
+    '--disable-warning=MODULE_TYPELESS_PACKAGE_JSON',
+    '--experimental-strip-types',
+    'tools/web-proxy/server.ts',
+  ]);
+}
 // Quoted so an argument with a space survives the shell that runs the `npx` shim.
 start('app', 'npx expo start --web ' + process.argv.slice(2).map(quote).join(' '), null, {
   shell: true,

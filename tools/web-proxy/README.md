@@ -42,6 +42,14 @@ npm run proxy   # node --experimental-strip-types tools/web-proxy/server.ts
 npm run web:app # expo start --web
 ```
 
+**A proxy left over from an earlier session is reused, not fought with.** On Windows a forcibly closed
+terminal can leave the proxy running, and a second one would die on `EADDRINUSE`; `dev.mjs` asks
+`/health` first and says so instead. To stop a lingering one:
+
+```powershell
+Get-NetTCPConnection -LocalPort 8090 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+```
+
 **No environment variable is needed.** The web build assumes `http://localhost:8090` and proves it by asking; if
 nothing is listening the request fails, the app falls back to its old behaviour, and the screen says the proxy did not
 answer. The variable was required in the first version and that was a mistake: `EXPO_PUBLIC_*` is inlined at build

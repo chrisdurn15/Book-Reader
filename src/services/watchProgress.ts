@@ -7,6 +7,7 @@
 // The position is written at most every few seconds while playing and once when stopping. A signed stream URL
 // is never stored: it expires, and the fact we need is "S1 E6, 8 minutes in", not a dead link.
 
+import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 
 export type WatchEntry = {
@@ -40,6 +41,12 @@ export type UpNext = {
 };
 
 const file = (FileSystem.documentDirectory ?? '') + 'watch-progress.json';
+
+// The web build has no file system, and this is the one place that mattered: the shelf was empty after
+// every reload because the write went nowhere. `localStorage` is per-origin, survives a restart, and is
+// synchronous — which also lets a tab flush on `pagehide` without waiting for a promise.
+const isWeb = Platform.OS === 'web';
+const WEB_KEY = 'bookreader.watch-progress.v1';
 // Ten is a rail. More than that and it is a history, which is a different screen.
 const MAX_ENTRIES = 20;
 // Below this, a play was a glance rather than a watching: it should not appear on the shelf.
@@ -49,6 +56,49 @@ const END_GRACE_SEC = 45;
 
 let memory: WatchEntry[] | null = null;
 let writeTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** The browser's store, or null when it is blocked (private windows throw on write). */
+function webStore(): Storage | null {
+  try {
+    return (globalThis as { localStorage?: Storage }).localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The raw JSON text, from wherever this platform keeps it. */
+async function readRaw(): Promise<string | null> {
+  if (isWeb) {
+    try {
+      return webStore()?.getItem(WEB_KEY) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const info = await FileSystem.getInfoAsync(file);
+    if (!info.exists) return null;
+    return await FileSystem.readAsStringAsync(file);
+  } catch {
+    return null;
+  }
+}
+
+async function writeRaw(text: string): Promise<void> {
+  if (isWeb) {
+    try {
+      webStore()?.setItem(WEB_KEY, text);
+    } catch {
+      // Quota or a private window: losing a resume point is not worth failing playback for.
+    }
+    return;
+  }
+  try {
+    await FileSystem.writeAsStringAsync(file, text);
+  } catch {
+    // the same, on a phone
+  }
+}
 
 /** Debounced: playback reports every second, and a file write per second would buy nothing. */
 function scheduleWrite(): void {
@@ -64,25 +114,23 @@ function sortByRecent(entries: WatchEntry[]): WatchEntry[] {
 }
 
 export async function loadProgress(): Promise<WatchEntry[]> {
-  if (memory) return memory;
+  // On the web the read is a synchronous local one, so it is always fresh: a second tab that watched
+  // something would otherwise be invisible to this one until a reload.
+  if (memory && !isWeb) return memory;
   try {
-    const info = await FileSystem.getInfoAsync(file);
-    if (!info.exists) return (memory = []);
-    const raw = JSON.parse(await FileSystem.readAsStringAsync(file)) as WatchEntry[];
+    const text = await readRaw();
+    if (!text) return (memory = memory ?? []);
+    const raw = JSON.parse(text) as WatchEntry[];
     memory = Array.isArray(raw) ? sortByRecent(raw.filter((e) => e && e.key && e.itemId)) : [];
     return memory;
   } catch {
-    return (memory = []);
+    return (memory = memory ?? []);
   }
 }
 
 async function flush(): Promise<void> {
   if (!memory) return;
-  try {
-    await FileSystem.writeAsStringAsync(file, JSON.stringify(memory.slice(0, MAX_ENTRIES)));
-  } catch {
-    // Losing a resume point is not worth failing playback for.
-  }
+  await writeRaw(JSON.stringify(memory.slice(0, MAX_ENTRIES)));
 }
 
 /**
@@ -122,6 +170,23 @@ export function noteProgress(entry: Omit<WatchEntry, 'updatedAt'>, next?: UpNext
   const worthKeeping = record.positionSec >= MIN_SECONDS;
   memory = worthKeeping ? sortByRecent([record, ...others]).slice(0, MAX_ENTRIES) : sortByRecent(others);
   scheduleWrite();
+}
+
+// A tab that is closed or hidden can never run the 4 s debounce, and on the web this is the common way
+// to leave: flush the moment the page goes away. The write is synchronous there, so it completes.
+if (isWeb) {
+  try {
+    globalThis.addEventListener?.('pagehide', () => {
+      void flushProgress();
+    });
+    globalThis.addEventListener?.('visibilitychange', () => {
+      if ((globalThis as { document?: { visibilityState?: string } }).document?.visibilityState === 'hidden') {
+        void flushProgress();
+      }
+    });
+  } catch {
+    // no document, no listeners
+  }
 }
 
 /** Writes immediately, for when playback stops and there may be no later chance. */

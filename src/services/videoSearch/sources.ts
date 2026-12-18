@@ -6,7 +6,15 @@
 // a success clears the streak, and a provider with no data ranks alongside the healthy ones.
 
 import type { ResolvedMedia } from './resolvers';
-import { resolveVidLink, resolveVixSrc } from './resolvers';
+import {
+  resolveMovy,
+  resolvePlavio,
+  resolveRivestream,
+  resolveVidBolt,
+  resolveVidLink,
+  resolveVidPrime,
+  resolveVixSrc,
+} from './resolvers';
 import {
   classifyFailure,
   emptyHealth,
@@ -17,6 +25,9 @@ import {
   type FailureClass,
   type Health,
 } from './sources-policy';
+
+/** Fifteen seconds for the whole provider chain, not fifteen per provider. */
+export const RESOLVE_BUDGET_MS = 15000;
 
 export type Provider = {
   id: string;
@@ -36,13 +47,19 @@ export type Provider = {
 export const PROVIDERS: Provider[] = [
   { id: 'vixsrc', kind: 'resolver', priority: 10, enabled: true, resolve: resolveVixSrc },
   { id: 'vidlink', kind: 'resolver', priority: 20, enabled: true, resolve: resolveVidLink },
+  // Tier 1, added 2026-12-18. Priorities follow the measured resolve time, fastest first:
+  // VidPrime 26-130 ms, Rivestream 100-160 ms, VidBolt 0.4-1.1 s, Movy 0.7-0.8 s, PlavioHD 7.5-17 s.
+  { id: 'vidprime', kind: 'resolver', priority: 30, enabled: true, resolve: resolveVidPrime },
+  { id: 'rivestream', kind: 'resolver', priority: 40, enabled: true, resolve: resolveRivestream },
+  { id: 'vidbolt', kind: 'resolver', priority: 50, enabled: true, resolve: resolveVidBolt },
+  { id: 'movy', kind: 'resolver', priority: 60, enabled: true, resolve: resolveMovy },
   {
-    id: 'movy',
+    id: 'plavio',
     kind: 'resolver',
-    priority: 40,
-    enabled: false,
-    resolve: async () => null,
-    note: 'streamcrypto/enc2 not implemented; its API refuses the dev network',
+    priority: 90,
+    enabled: true,
+    resolve: resolvePlavio,
+    note: 'a Stremio add-on, 8-17 s per title: last resort only',
   },
 ];
 
@@ -107,7 +124,9 @@ export async function sweepProviders(): Promise<{ id: string; ok: boolean; ms: n
     { season: 1 as number | null, episode: 6 as number | null },
   ];
   const out: { id: string; ok: boolean; ms: number; durationSec: number | null }[] = [];
-  for (const provider of PROVIDERS.filter((p) => p.enabled)) {
+  // Slow, last-resort providers (PlavioHD: 8-17 s a resolve) are not worth two fixtures at launch; the
+  // registry's health records for them are learned from real plays instead.
+  for (const provider of PROVIDERS.filter((p) => p.enabled && p.priority < 80)) {
     for (const fixture of fixtures) {
       const started = Date.now();
       try {
@@ -147,7 +166,11 @@ export async function resolveEpisode(
   const titleKey = tmdbId + (season != null ? ':' + season + ':' + episode : ':movie');
   let fallback: ResolvedMedia | null = null;
   let playlist: ResolvedMedia | null = null;
+  // The whole search is bounded: the fastest providers answer in well under a second, so if none has
+  // after fifteen the person is better served by an honest failure than by waiting on the last one.
+  const deadline = Date.now() + RESOLVE_BUDGET_MS;
   for (const provider of orderedProviders()) {
+    if (Date.now() > deadline) break;
     const started = Date.now();
     let answer: ResolvedMedia | null = null;
     try {
@@ -186,5 +209,16 @@ export async function resolveEpisode(
 /** A URL that names a playlist of segments rather than one file. */
 export function isPlaylist(url: string): boolean {
   const path = String(url ?? '').split(/[?#]/)[0].toLowerCase();
-  return path.endsWith('.m3u8') || path.endsWith('.m3u') || /\/playlist\//.test(path);
+  if (path.endsWith('.m3u8') || path.endsWith('.m3u') || /\/playlist\//.test(path)) return true;
+  // Wrappers (`layoutofnon.lol/proxy?url=…m3u8`) carry the target in their query: the answer is the target's.
+  try {
+    const inner = new URL(url).searchParams.get('url');
+    if (inner) {
+      const innerPath = inner.split(/[?#]/)[0].toLowerCase();
+      if (innerPath.endsWith('.m3u8') || innerPath.endsWith('.m3u') || /\/playlist\//.test(innerPath)) return true;
+    }
+  } catch {
+    // not a URL
+  }
+  return false;
 }

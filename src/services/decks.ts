@@ -298,9 +298,22 @@ async function rail(def: DeckDef, mode: DeckMode = 'popular'): Promise<Deck | nu
  * The home screen's shelves: every service, then by kind, then by genre. They load together and are returned
  * in order, so the first rail appears as soon as it is ready.
  */
-export async function openDecks(): Promise<Deck[]> {
-  const shelves = await Promise.all(ALL_DECKS.map((def) => rail(def)));
+export async function openDecks(onDeck?: (deck: Deck) => void): Promise<Deck[]> {
+  // Progressive: each shelf is handed over the moment it arrives. Waiting for the slowest of twelve
+  // requests before drawing the first rail is what made the home page feel empty for a second.
+  const shelves = await Promise.all(
+    ALL_DECKS.map(async (def) => {
+      const shelf = await rail(def);
+      if (shelf && onDeck) onDeck(shelf);
+      return shelf;
+    }),
+  );
   return shelves.filter((d): d is Deck => !!d);
+}
+
+/** A shelf's place on the home page, so rails that arrive out of order still draw in their own order. */
+export function deckRank(id: string): number {
+  return ALL_DECKS.findIndex((d) => d.id === id);
 }
 
 /** The same shelf in its next mode — what the pill on a rail does. */

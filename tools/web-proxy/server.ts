@@ -23,7 +23,15 @@
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 
-import { resolveVidLink, resolveVixSrc } from '../../src/services/videoSearch/resolvers.ts';
+import {
+  resolveMovy,
+  resolvePlavio,
+  resolveRivestream,
+  resolveVidBolt,
+  resolveVidLink,
+  resolveVidPrime,
+  resolveVixSrc,
+} from '../../src/services/videoSearch/resolvers.ts';
 
 const PORT = Number(process.env.PORT ?? 8090);
 
@@ -37,10 +45,35 @@ const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const HOST = process.env.HOST ?? '127.0.0.1';
 
-/** The referer each provider's CDN expects. A wrong one is a 403, an absent one usually is too. */
-function refererFor(provider: string): string {
-  if (/vixsrc/i.test(provider)) return 'https://vixsrc.to/';
-  return 'https://vidlink.pro/';
+/**
+ * The providers, in the registry's order (fastest first). Kept in step with `sources.ts` by hand: that module
+ * imports the app's whole registry with extensionless specifiers, which this Node process cannot load.
+ */
+const PROVIDERS: { id: string; name: string; resolve: (id: string, s: number | null, e: number | null) => Promise<{ url: string; headers?: Record<string, string> } | null> }[] = [
+  { id: 'vixsrc', name: 'vixsrc.to', resolve: resolveVixSrc },
+  { id: 'vidlink', name: 'vidlink.pro', resolve: resolveVidLink },
+  { id: 'vidprime', name: 'vidprime.top', resolve: resolveVidPrime },
+  { id: 'rivestream', name: 'rivestream', resolve: resolveRivestream },
+  { id: 'vidbolt', name: 'vidbolt.pro', resolve: resolveVidBolt },
+  { id: 'movy', name: 'movy', resolve: resolveMovy },
+  { id: 'plavio', name: 'plaviohd', resolve: resolvePlavio },
+];
+
+/** Headers a provider declared, carried as an `h` query parameter so a browser's CDN requests get them. */
+function headersFrom(url) {
+  const raw = url.searchParams.get('h');
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    const out = {};
+    for (const key of ['Referer', 'Origin', 'User-Agent']) {
+      const value = parsed && parsed[key];
+      if (typeof value === 'string' && value.length < 300 && !/[\r\n]/.test(value)) out[key] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 function setCors(res) {
@@ -70,7 +103,19 @@ function sendJson(res, status, body) {
  */
 function isPlaylistUrl(url: string): boolean {
   const path = String(url ?? '').split(/[?#]/)[0].toLowerCase();
-  return path.endsWith('.m3u8') || path.endsWith('.m3u') || /\/playlist\//.test(path);
+  if (path.endsWith('.m3u8') || path.endsWith('.m3u') || /\/playlist\//.test(path)) return true;
+  // A wrapper (`layoutofnon.lol/proxy?url=…m3u8`) has no telling extension of its own: the answer is the
+  // target's. Mistaking it for a file sends an HLS list to the browser unrewritten, which never plays.
+  try {
+    const inner = new URL(url).searchParams.get('url');
+    if (inner) {
+      const innerPath = inner.split(/[?#]/)[0].toLowerCase();
+      if (innerPath.endsWith('.m3u8') || innerPath.endsWith('.m3u') || /\/playlist\//.test(innerPath)) return true;
+    }
+  } catch {
+    // not a URL
+  }
+  return false;
 }
 
 /**
@@ -115,23 +160,31 @@ async function handleResolve(req, res, url) {
       .filter(Boolean),
   );
 
-  // The registry's order, without the registry: VidLink reports a duration, so a wrong answer is visibly wrong.
+  // The whole registry, in order. `avoid` names providers the player just refused, by id or by name, so the
+  // retry asks a different one instead of being handed the same failure twice.
   let media = null;
-  if (!avoid.has('vidlink.pro')) media = await resolveVidLink(parsed.tmdbId, parsed.season, parsed.episode).catch(() => null);
-  if (!media && !avoid.has('vixsrc.to')) media = await resolveVixSrc(parsed.tmdbId, parsed.season, parsed.episode).catch(() => null);
+  let provider = '';
+  for (const entry of PROVIDERS) {
+    if (avoid.has(entry.id) || avoid.has(entry.name)) continue;
+    media = await entry.resolve(parsed.tmdbId, parsed.season, parsed.episode).catch(() => null);
+    if (media) {
+      provider = media.provider ?? entry.name;
+      break;
+    }
+  }
   if (!media) return sendJson(res, 404, { error: 'no provider answered' });
 
-  const provider = media.provider ?? '';
-  const ref = refererFor(provider);
-  // A playlist has to be rewritten, a file does not. The shared rule, because a vixsrc playlist has no extension.
+  // Anything the provider's CDN wants (Referer, Origin, UA) rides along to /media and /playlist, because a
+  // browser can set none of them itself.
+  const headers = media.headers ?? (provider ? { Referer: 'https://' + provider + '/' } : {});
   const kind = isPlaylistUrl(media.url) ? 'hls' : 'file';
   const local =
     originOf(req) +
     (kind === 'hls' ? '/playlist' : '/media') +
     '?url=' +
     encodeURIComponent(media.url) +
-    '&ref=' +
-    encodeURIComponent(ref);
+    '&h=' +
+    encodeURIComponent(JSON.stringify(headers));
 
   console.log('[proxy] ' + provider + ' -> ' + kind + ' for tmdb ' + parsed.tmdbId);
   return sendJson(res, 200, {
@@ -148,8 +201,8 @@ async function handleMedia(req, res, url) {
   const ref = url.searchParams.get('ref') ?? '';
   if (!target) return sendJson(res, 400, { error: 'no url' });
 
-  const headers = { 'User-Agent': BROWSER_UA };
-  if (ref) headers.Referer = ref;
+  const headers: Record<string, string> = { 'User-Agent': BROWSER_UA, ...headersFrom(url) };
+  if (ref && !headers.Referer) headers.Referer = ref;
   if (req.headers.range) headers.Range = req.headers.range;
 
   let upstream;
@@ -194,10 +247,14 @@ async function handlePlaylist(req, res, url) {
   const target = url.searchParams.get('url');
   const ref = url.searchParams.get('ref') ?? '';
   if (!target) return sendJson(res, 400, { error: 'no url' });
+  const declared = headersFrom(url);
+  if (ref && !declared.Referer) declared.Referer = ref;
+  const rawH = url.searchParams.get('h');
+  const keepH = rawH ? '&h=' + encodeURIComponent(rawH) : '';
 
   let text;
   try {
-    const upstream = await fetch(target, { headers: ref ? { Referer: ref } : {} });
+    const upstream = await fetch(target, { headers: { 'User-Agent': BROWSER_UA, ...declared } });
     if (!upstream.ok) return sendJson(res, upstream.status, { error: 'upstream said ' + upstream.status });
     text = await upstream.text();
   } catch (e) {
@@ -221,7 +278,8 @@ async function handlePlaylist(req, res, url) {
       '?url=' +
       encodeURIComponent(absolute) +
       '&ref=' +
-      encodeURIComponent(ref)
+      encodeURIComponent(ref) +
+      keepH
     );
   };
 
@@ -287,7 +345,7 @@ const server = createServer((req, res) => {
 
   const handle = () => {
     if (route === '/' || route === '/health') {
-      return sendJson(res, 200, { ok: true, providers: ['vidlink.pro', 'vixsrc.to'], port: PORT });
+      return sendJson(res, 200, { ok: true, providers: PROVIDERS.map((p) => p.name), port: PORT });
     }
     if (route === '/resolve') return handleResolve(req, res, url);
     if (route === '/media') return handleMedia(req, res, url);

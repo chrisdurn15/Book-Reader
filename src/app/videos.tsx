@@ -15,7 +15,7 @@ import { fetchSkipSegments, type SkipSegments } from '../services/videoSearch/in
 import { showIdFromUrl } from '../services/videoSearch/streamTarget';
 import { avoidProvider, avoidStreamHost, forgetStream, resolveDownloadStream, resolveStream, type ResolvedStream } from '../services/videoSearch/playback';
 import { isPlaylist, noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
-import { MODE_LABEL, cycleShelf, openDecks, type Deck, type DeckItem } from '../services/decks';
+import { MODE_LABEL, cycleShelf, deckRank, openDecks, type Deck, type DeckItem } from '../services/decks';
 import { parseInvite, shareMessage } from '../services/party/sync';
 import type { PartyIntent } from '../services/party/room';
 import { partyChipLabel, useParty } from '../services/party/useParty';
@@ -53,7 +53,7 @@ import {
   type Want,
 } from '../services/archiveVideo';
 
-type Tab = 'search' | 'saved';
+type Tab = 'home' | 'search' | 'saved';
 // `needsStream` marks a row whose URI is a frontside player page: the stream is read out of it in
 // the hidden browser first, and only then handed to the app's own player. `show`/`season`/`episode`
 // say which episode this is, so the same one can be looked for on another site when this one has
@@ -230,7 +230,7 @@ export default function VideosScreen() {
   const vt = videoTheme();
   const insets = useSafeAreaInsets();
 
-  const [tab, setTab] = useState<Tab>('search');
+  const [tab, setTab] = useState<Tab>('home');
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<VideoResult[]>([]);
   const [total, setTotal] = useState(0);
@@ -258,6 +258,8 @@ export default function VideosScreen() {
   // The directory sheet, opened from the trailing segment of the search bar.
   const [pickerOpen, setPickerOpen] = useState(false);
   const searchId = useRef(0);
+  /** As-you-type debounce: one timer, cancelled by the next keystroke. */
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [item, setItem] = useState<VideoItem | null>(null);
   const [itemLoading, setItemLoading] = useState(false);
@@ -756,23 +758,37 @@ export default function VideosScreen() {
     // The shelves are chosen per mount, never per render, so scrolling or opening the player cannot
     // change them.
     void continueWatching().then((entries) => alive && setWatched(entries));
-    void openDecks()
+    // Shelves arrive one at a time and each is drawn the moment it lands, in their fixed order — the
+    // front page used to wait for the slowest of twelve requests before showing anything.
+    void openDecks((shelf) => {
+      if (!alive) return;
+      setDeckLoading(false);
+      setDecks((prev) => {
+        const next = prev.filter((d) => d.id !== shelf.id).concat(shelf);
+        next.sort((a, b) => deckRank(a.id) - deckRank(b.id));
+        return next;
+      });
+    })
       .then((found) => {
         if (!alive) return;
         setDecks(found);
         setDeckLoading(false);
       })
       .catch(() => alive && setDeckLoading(false));
-    // Sweep the provider registry once per launch, in the background: two fixtures per provider, a few
-    // hundred milliseconds, and it only affects the order the next attempt tries them in.
-    void sweepProviders()
-      .then((results) => {
-        if (!alive) return;
-        console.log('[sources] sweep: ' + results.map((r) => r.id + '=' + (r.ok ? 'ok' : 'no')).join(', '));
-      })
-      .catch(() => {});
+    // The registry sweep resolves two fixtures per provider for the health table. It used to start with
+    // the shelves and compete with them; six seconds later it cannot.
+    const sweepTimer = setTimeout(() => {
+      void sweepProviders()
+        .then((results) => {
+          if (!alive) return;
+          console.log('[sources] sweep: ' + results.map((r) => r.id + '=' + (r.ok ? 'ok' : 'no')).join(', '));
+        })
+        .catch(() => {});
+    }, 6000);
     return () => {
       alive = false;
+      clearTimeout(sweepTimer);
+      if (debounceRef.current) clearTimeout(debounceRef.current);
     };
   }, []);
 
@@ -928,8 +944,41 @@ export default function VideosScreen() {
 
   function selectTab(next: Tab) {
     if (next === tab) return;
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
     setTab(next);
-    if (next === 'search') void runSearch(query);
+    // Coming back to search with words still in the box asks again only when there is nothing to show.
+    if (next === 'search' && query.trim() && results.length === 0) void runSearch(query);
+  }
+
+  /**
+   * Typing: results start arriving before the search key is pressed.
+   *
+   * Debounced, because one request per keystroke is what makes as-you-type slower than a button — and
+   * only for the TMDB mirror, which answers one cheap request. Archive and Commons search several things
+   * per query and stay on submit. `searchId` drops the answer of any search that a later keystroke
+   * superseded, so an overtaken response can never overwrite the newer one.
+   */
+  function typeQuery(text: string) {
+    setQuery(text);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = null;
+    if (tab !== 'search' || source !== 'tmdb') return;
+    const next = text.trim();
+    if (next.length < 2) {
+      if (results.length > 0) {
+        setResults([]);
+        setTotal(0);
+      }
+      setError('');
+      return;
+    }
+    debounceRef.current = setTimeout(() => {
+      debounceRef.current = null;
+      void runSearch(text);
+    }, 250);
   }
 
 
@@ -2230,43 +2279,98 @@ export default function VideosScreen() {
         )
       ) : (
         <>
-          <View style={{ paddingHorizontal: 18 }}>
-            {tab !== 'saved' ? (
-              // One search bar with the directory inside it: the field is the whole width and the
-              // trailing segment names where the search will look.
-              <View
-                style={[
-                  styles.searchBar,
-                  { backgroundColor: vt.surface, borderColor: vt.hairline },
-                ]}
-              >
-                <TextInput
-                  value={query}
-                  onChangeText={setQuery}
-                  onSubmitEditing={() => void runSearch(query)}
-                  placeholder={PLACEHOLDERS[source] ?? 'Search movies & shows'}
-                  placeholderTextColor={vt.muted}
-                  returnKeyType="search"
-                  autoCorrect={false}
-                  style={[styles.searchInput, { color: vt.text }]}
-                />
-                <Pressable onPress={() => setPickerOpen(true)} hitSlop={8} style={styles.searchDir}>
-                  <Text numberOfLines={1} style={{ color: vt.text, fontWeight: '700', fontSize: 13 }}>
-                    {DIRECTORY_LABEL[source] ?? 'TMDB'} ▾
+          {tab === 'home' ? (
+            /* The front page: what to watch, not what to look for. Search used to be the same screen with the
+               shelves only as its empty state, so coming back from a search meant emptying a box. They are two
+               places now, and home is one tap from search. */
+            <View style={{ flex: 1 }}>
+              <View style={{ paddingHorizontal: 18 }}>
+                <Pressable
+                  onPress={() => selectTab('search')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Search films and shows"
+                  style={[styles.searchBar, { backgroundColor: vt.surface, borderColor: vt.hairline }]}
+                >
+                  <Text numberOfLines={1} style={[styles.searchInput, { color: vt.muted }]}>
+                    Search films &amp; shows…
+                  </Text>
+                  <View style={styles.searchDir}>
+                    <Text style={{ color: vt.text, fontWeight: '700', fontSize: 13 }}>Search</Text>
+                  </View>
+                </Pressable>
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 10 }}>
+                  <Pressable onPress={() => selectTab('saved')} hitSlop={8}>
+                    <Text style={{ color: vt.muted, fontSize: 13 }}>
+                      {'Downloads' + (saved.length ? ' (' + saved.length + ')' : '')}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+              {deckBlock()}
+            </View>
+          ) : tab === 'saved' ? (
+            <>
+              <View style={{ paddingHorizontal: 18, flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 10 }}>
+                <Pressable onPress={() => selectTab('home')} hitSlop={8}>
+                  <Text style={{ color: vt.muted, fontSize: 13 }}>‹ Back to browse</Text>
+                </Pressable>
+              </View>
+            <FlatList
+              data={saved}
+              keyExtractor={(v) => v.key}
+              renderItem={renderSaved}
+              extraData={[nowPlaying, vt]}
+              contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+              ListEmptyComponent={
+                <Text style={{ color: vt.muted, textAlign: 'center', padding: 32 }}>
+                  {activeDownloads ? 'Downloading ' + activeDownloads + ' video(s)…' : 'Videos you download appear here and play without internet.'}
+                </Text>
+              }
+            />
+            </>
+          ) : (
+            <>
+              <View style={{ paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Pressable
+                  onPress={() => selectTab('home')}
+                  hitSlop={12}
+                  accessibilityRole="button"
+                  accessibilityLabel="Back to browse"
+                >
+                  <Text style={{ color: vt.text, fontSize: 20, fontWeight: '700', paddingHorizontal: 2 }}>‹</Text>
+                </Pressable>
+                <View style={[styles.searchBar, { flex: 1, backgroundColor: vt.surface, borderColor: vt.hairline }]}>
+                  <TextInput
+                    value={query}
+                    onChangeText={typeQuery}
+                    onSubmitEditing={() => {
+                      if (debounceRef.current) {
+                        clearTimeout(debounceRef.current);
+                        debounceRef.current = null;
+                      }
+                      void runSearch(query);
+                    }}
+                    placeholder={PLACEHOLDERS[source] ?? 'Search movies & shows'}
+                    placeholderTextColor={vt.muted}
+                    returnKeyType="search"
+                    autoCorrect={false}
+                    autoFocus
+                    style={[styles.searchInput, { color: vt.text }]}
+                  />
+                  <Pressable onPress={() => setPickerOpen(true)} hitSlop={8} style={styles.searchDir}>
+                    <Text numberOfLines={1} style={{ color: vt.text, fontWeight: '700', fontSize: 13 }}>
+                      {DIRECTORY_LABEL[source] ?? 'TMDB'} ▾
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+              <View style={{ paddingHorizontal: 18, flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 10 }}>
+                <Pressable onPress={() => selectTab('saved')} hitSlop={8}>
+                  <Text style={{ color: vt.muted, fontSize: 13 }}>
+                    {'Downloads' + (saved.length ? ' (' + saved.length + ')' : '')}
                   </Text>
                 </Pressable>
               </View>
-            ) : null}
-            {/* One quiet link, not a row of chips: the downloads. */}
-            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 10 }}>
-              <Pressable onPress={() => selectTab(tab === 'saved' ? 'search' : 'saved')} hitSlop={8}>
-                <Text style={{ color: vt.muted, fontSize: 13 }}>
-                  {tab === 'saved' ? '‹ Back to search' : 'Downloads' + (saved.length ? ' (' + saved.length + ')' : '')}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-
           {/* The directory sheet: one choice, then it closes. */}
           <Modal visible={pickerOpen} transparent animationType="fade" onRequestClose={() => setPickerOpen(false)}>
             <Pressable style={styles.sheetBackdrop} onPress={() => setPickerOpen(false)}>
@@ -2300,20 +2404,6 @@ export default function VideosScreen() {
             </Pressable>
           </Modal>
 
-          {tab === 'saved' ? (
-            <FlatList
-              data={saved}
-              keyExtractor={(v) => v.key}
-              renderItem={renderSaved}
-              extraData={[nowPlaying, vt]}
-              contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
-              ListEmptyComponent={
-                <Text style={{ color: vt.muted, textAlign: 'center', padding: 32 }}>
-                  {activeDownloads ? 'Downloading ' + activeDownloads + ' video(s)…' : 'Videos you download appear here and play without internet.'}
-                </Text>
-              }
-            />
-          ) : (
             <FlatList
               data={resultRows}
               keyExtractor={(row) => (row.type === 'site' ? 'site:' + row.name : row.r.id)}
@@ -2368,19 +2458,13 @@ export default function VideosScreen() {
               }
               ListEmptyComponent={
                 !loading ? (
-                  // With nothing typed and nothing found, the deck is the content: the screen opens onto
-                  // titles rather than onto instructions.
-                  !query.trim() && results.length === 0 ? (
-                    deckBlock()
-                  ) : (
-                    <Text style={{ color: vt.muted, textAlign: 'center', padding: 32 }}>
-                      {query.trim()
-                        ? 'Nothing found — try different words.'
-                        : source === 'archive'
-                          ? 'Search the Internet Archive for films and shows.'
-                          : 'Search for a film or show.'}
-                    </Text>
-                  )
+                  <Text style={{ color: vt.muted, textAlign: 'center', padding: 32 }}>
+                    {query.trim()
+                      ? 'Nothing found — try different words.'
+                      : source === 'archive'
+                        ? 'Search the Internet Archive for films and shows.'
+                        : 'Search for a film or show.'}
+                  </Text>
                 ) : undefined
               }
               ListFooterComponent={
@@ -2391,6 +2475,7 @@ export default function VideosScreen() {
                 ) : undefined
               }
             />
+            </>
           )}
         </>
       )}

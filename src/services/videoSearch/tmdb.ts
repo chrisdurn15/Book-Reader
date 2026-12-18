@@ -102,8 +102,16 @@ export async function tmdbSeasons(id: string): Promise<TmdbSeason[]> {
   return seasons;
 }
 
+// The item page asks for the same show over and over: a season list of a long series is a dozen requests.
+// Ten minutes in memory is enough for a viewing session and short enough that a new season shows up.
+const CACHE_MS = 10 * 60 * 1000;
+const itemCache = new Map<string, { at: number; value: TmdbTitle | null }>();
+const episodesCache = new Map<string, { at: number; value: TmdbEpisode[] }>();
+
 /** Every episode of a show, with the names, runtimes, stills and air dates TMDB holds. */
 export async function tmdbEpisodes(id: string): Promise<TmdbEpisode[]> {
+  const hit = episodesCache.get(id);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
   const seasons = await tmdbSeasons(id);
   if (seasons.length === 0) return [];
   const lists = await Promise.all(
@@ -128,14 +136,19 @@ export async function tmdbEpisodes(id: string): Promise<TmdbEpisode[]> {
       return out;
     }),
   );
-  return lists.flat().sort((a, b) => a.season - b.season || a.episode - b.episode);
+  const sorted = lists.flat().sort((a, b) => a.season - b.season || a.episode - b.episode);
+  episodesCache.set(id, { at: Date.now(), value: sorted });
+  return sorted;
 }
 
 /** The show or film behind an id, for the item screen's title, poster and description. */
 export async function tmdbItem(id: string, kind: 'movie' | 'show' = 'show'): Promise<TmdbTitle | null> {
+  const key = kind + ':' + id;
+  const hit = itemCache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
   const answer = await getJson((kind === 'show' ? '/tv/' : '/movie/') + id + '?language=en');
   if (!answer || !answer.id) return null;
-  return {
+  const value = {
     id,
     title: String(answer.title ?? answer.name ?? '').trim(),
     year: yearOf(answer.release_date ?? answer.first_air_date),
@@ -143,6 +156,8 @@ export async function tmdbItem(id: string, kind: 'movie' | 'show' = 'show'): Pro
     overview: String(answer.overview ?? ''),
     kind,
   };
+  itemCache.set(key, { at: Date.now(), value });
+  return value;
 }
 
 /** Catalogue titles carry decoration the id space does not: "Red Dwarf S1-S12", "The Matrix (1999)". */

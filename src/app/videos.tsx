@@ -822,6 +822,15 @@ export default function VideosScreen() {
     // The registry sweep resolves two fixtures per provider for the health table. It used to start with
     // the shelves and compete with them; six seconds later it cannot.
     const sweepTimer = setTimeout(() => {
+      // The sweep resolves each provider directly, which a browser cannot do: measured, only Rivestream answers
+      // with `Access-Control-Allow-Origin` — the other APIs send none, so in a page every one of them fails as a
+      // cross-origin refusal before a provider is reached. That is what the earlier log's "all no but rivestream"
+      // was: the browser's same-origin policy, not provider health, so the sweep is not run here. The web build
+      // resolves through the local proxy (`npm run web`), whose own order is the registry's.
+      if (Platform.OS === 'web') {
+        console.log('[sources] sweep skipped on web: providers are reached through the local proxy');
+        return;
+      }
       void sweepProviders()
         .then((results) => {
           if (!alive) return;

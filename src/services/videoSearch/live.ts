@@ -4,11 +4,12 @@
 // channel list is needed), a `url`, a `quality` and `labels` such as "Geo-blocked" or "Not 24/7". Several
 // deliver from a machine that the VOD CDNs refuse, which is why live is worth adding at all.
 //
-// Two deliberate limits, both from the survey:
-//   - streams that demand a `user_agent` or a `referrer` are left out, because an episode row carries no
-//     headers and a stream that needs one fails silently;
-//   - Pluto's bigger catalogue is not used: its stitcher is gated behind a device model and a served
-//     network, so it would list 474 channels that cannot play.
+// Streams that demand a `user_agent` or a `referrer` used to be left out, because an episode row carried no
+// headers. It does now (`Episode.headers` reaches the player through `Track.headers`), so those channels are
+// kept with their headers attached — which is the difference between the playable list and most of it.
+//
+// Pluto's bigger catalogue is still not used: its stitcher is gated behind a device model and a served
+// network, so it would list 474 channels that cannot play.
 
 import * as FileSystem from 'expo-file-system/legacy';
 
@@ -18,11 +19,13 @@ export type LiveChannel = {
   url: string;
   quality: string;
   labels: string[];
+  /** What the stream insists on: a `User-Agent` or a `Referer` a row must carry to be played. */
+  headers?: Record<string, string>;
 };
 
 const STREAMS_URL = 'https://iptv-org.github.io/api/streams.json';
 const cacheFile = (FileSystem.documentDirectory ?? '') + 'live-channels.json';
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 type Cache = { v: number; at: number; channels: LiveChannel[] };
@@ -40,15 +43,19 @@ function toChannels(rows: any[]): LiveChannel[] {
   for (const row of rows) {
     const url = String(row?.url ?? '');
     const title = String(row?.title ?? '').trim();
-    // A stream that needs a header cannot be played from a row that carries none.
     if (!url || !title || !isHls(url)) continue;
-    if (row?.user_agent || row?.referrer) continue;
+    const ua = String(row?.user_agent ?? '').trim();
+    const referrer = String(row?.referrer ?? '').trim();
+    const headers: Record<string, string> = {};
+    if (ua) headers['User-Agent'] = ua;
+    if (referrer) headers.Referer = referrer;
     out.push({
       id: 'live:' + out.length + ':' + title,
       title,
       url,
       quality: String(row?.quality ?? ''),
       labels: Array.isArray(row?.labels) ? row.labels.map(String) : [],
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
     });
   }
   return out;
@@ -119,7 +126,8 @@ export async function searchLive(query: string, limit = 60): Promise<LiveChannel
   const matches = words.length === 0
     ? channels
     : channels.filter((c) => {
-        const hay = c.title.toLowerCase();
+        // Title and labels both: "news" or "sport" is often only in the label.
+        const hay = (c.title + ' ' + c.labels.join(' ')).toLowerCase();
         return words.every((w) => hay.includes(w));
       });
   // Prefer channels that are likely to work and look good: not geo-blocked, not part-time, then the
@@ -153,6 +161,7 @@ export function liveItem(channel: LiveChannel) {
         season: null,
         episode: null,
         url: channel.url,
+        headers: channel.headers,
         size: null,
         seconds: null,
       },

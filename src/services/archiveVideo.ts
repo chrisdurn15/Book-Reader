@@ -76,8 +76,12 @@ export type SavedVideo = {
   added: number;
 };
 
+// `moviesandfilms` is the Archive's own catch-all films collection (114,700 items measured) and
+// `television` the television one (843,037): the curated lists below are precise but narrow, and these
+// widen what a title match can find without giving up the "films" restriction.
 const MOVIE_COLLECTIONS = [
   'feature_films',
+  'moviesandfilms',
   'silent_films',
   'Film_Noir',
   'SciFi_Horror',
@@ -86,7 +90,7 @@ const MOVIE_COLLECTIONS = [
   'animationandcartoons',
   'prelinger',
 ];
-const TV_COLLECTIONS = ['classic_tv'];
+const TV_COLLECTIONS = ['classic_tv', 'television'];
 
 const PAGE_SIZE = 30;
 

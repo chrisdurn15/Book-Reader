@@ -18,9 +18,10 @@ import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 
 import type { PartyIntent } from './room';
+import { PARTY_IDLE_MS } from './sync';
 
-/** A week of not being used is the end of a saved party (§4.1, revised). */
-export const PARTY_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
+/** A week of not being used is the end of a saved party; defined in `sync.ts`, re-exported here. */
+export { PARTY_IDLE_MS };
 
 const FILE = (FileSystem.documentDirectory ?? '') + 'parties.json';
 const WEB_KEY = 'bookreader.parties.v1';

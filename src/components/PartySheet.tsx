@@ -11,7 +11,7 @@
 //     the same numbers the correction loop uses.
 
 import { useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { videoTheme } from '../constants/videoTheme';
 import { parseInvite } from '../services/party/sync';
@@ -47,6 +47,23 @@ export function PartySheet({ visible, onClose, party, canStart, onStart, onShare
   const dotColour = vt[STATUS_COLOUR[party.status] ?? 'muted'];
   const statusText = partyStatusLabel(party.status, party.behind, party.playing);
   const watching = party.peers.length;
+
+  /** Deleting is anyone's to do: no owner, so no permission to ask for. */
+  function deleteParty() {
+    const doIt = () => {
+      party.close();
+      onClose();
+    };
+    if (Platform.OS === 'web') {
+      const ask = (globalThis as { confirm?: (m: string) => boolean }).confirm;
+      if (ask?.('Delete this party for everyone who joined?')) doIt();
+      return;
+    }
+    Alert.alert('Delete this party?', 'Everyone who joined will lose it.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: doIt },
+    ]);
+  }
 
   function join() {
     const text = entry.trim();
@@ -149,6 +166,13 @@ export function PartySheet({ visible, onClose, party, canStart, onStart, onShare
                   accessibilityRole="button"
                 >
                   <Text style={{ color: vt.danger, fontWeight: '700' }}>Leave</Text>
+                </Pressable>
+                <Pressable
+                  onPress={deleteParty}
+                  style={[styles.btn, { borderColor: vt.hairline, backgroundColor: vt.surface }]}
+                  accessibilityRole="button"
+                >
+                  <Text style={{ color: vt.danger, fontWeight: '700' }}>Delete party</Text>
                 </Pressable>
               </View>
             </ScrollView>

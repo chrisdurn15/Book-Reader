@@ -9,19 +9,20 @@
 //   2. **Last person out closes it.** Leaving publishes `bye`; the roster is whoever was heard from in the last
 //      18 s (`PRESENCE_TIMEOUT_MS`). When nobody publishes, the room *is* closed — there is no server holding it
 //      open, and nothing to shut down.
-//   3. **Two hours from creation, extendable once** at T−5 min, because a three-hour film would outlive a room and
-//      because since nobody can close a room someone else is in, expiry is the only guarantee that an invitation
-//      is not permanent.
+//   3. **A week without being used, and anyone who joined may delete it** (§13.1). The two-hour cap was a
+//      guarantee that an invitation was not permanent; the saved party's week of inactivity is that guarantee
+//      now, without cutting a film off at the two-hour mark. Deleting publishes `close`, which every listener
+//      honours — there is no owner to ask.
 //
 // What is *not* here is the arithmetic: offset, target and the drift decision are `sync.ts`, pure and tested. This
 // file is the part that needs a network and a timer.
 
 import {
+  PARTY_IDLE_MS,
   PRESENCE_TIMEOUT_MS,
   clockOffset,
   createParticipantId,
   normaliseCode,
-  roomExpiresAt,
   targetPosition,
 } from './sync';
 import { sha256Hex } from './sha256';
@@ -68,10 +69,12 @@ export type RoomHandlers = {
   onStatus?: (status: PartyStatus, detail: string) => void;
   onRemoteState?: (state: RemoteState) => void;
   onRoster?: (ids: string[]) => void;
-  /** Something worth saying out loud: "this party ends in 5 minutes". */
+  /** Something worth saying out loud. */
   onNotice?: (text: string) => void;
-  /** The 2 h cap passed. */
+  /** The room expired (a week of inactivity). */
   onEnded?: (reason: string) => void;
+  /** Somebody who had joined deleted the party: forget it here too. */
+  onClosed?: (from: string) => void;
 };
 
 /** What the room reads from the player when it needs the current position (heartbeats, a local action). */
@@ -180,7 +183,8 @@ export class PartyRoom {
     this.topic = topicFor(this.code);
     this.read = read;
     this.handlers = handlers;
-    this.expiresAt = roomExpiresAt(Date.now());
+    // The room's life is a week of inactivity now, not two hours from creation (§13.1).
+    this.expiresAt = Date.now() + PARTY_IDLE_MS;
     this.transport = new PartyTransport(this.topic, this.id, {
       onStatus: (s, detail) => this.onTransport(s, detail),
       onMessage: (payload) => this.handle(payload),
@@ -309,9 +313,21 @@ export class PartyRoom {
   extend(): void {
     if (!this.canExtend) return;
     this.extended = true;
-    this.expiresAt = roomExpiresAt(Date.now());
+    this.expiresAt = Date.now() + PARTY_IDLE_MS;
     this.transport.publish(JSON.stringify({ t: 'extend', v: 1, id: this.id, expiresAt: this.expiresAt }));
-    this.handlers.onNotice?.('Party extended by two hours');
+    this.handlers.onNotice?.('Party extended');
+  }
+
+  /**
+   * Delete the party: anyone who has joined may do it, because there is no owner.
+   *
+   * The close goes out at once and the room is left shortly after, so the socket does not close under the
+   * message that is still leaving. Everyone who hears it drops their saved copy as well.
+   */
+  closeParty(): void {
+    if (this.stopped) return;
+    this.transport.publish(JSON.stringify({ t: 'close', v: 1, id: this.id }));
+    setTimeout(() => this.leave(), 250);
   }
 
   private currentIntent(): PartyIntent | null {
@@ -492,6 +508,15 @@ export class PartyRoom {
         return;
       }
 
+      case 'close': {
+        // One person deleted the party. It is gone for everybody who heard it; a device that was offline
+        // keeps its card until its own week runs out, which is the honest limit of having no server.
+        this.seen.delete(from);
+        this.handlers.onRoster?.(this.peers());
+        this.handlers.onClosed?.(from);
+        return;
+      }
+
       case 'extend': {
         const at = num(message.expiresAt);
         if (at > this.expiresAt) {
@@ -664,6 +689,25 @@ export class PartyRoom {
     this.status = status;
     this.handlers.onStatus?.(status, detail);
   }
+}
+
+/**
+ * Tell a room it has been deleted from outside it.
+ *
+ * The shelf's delete button is pressed with no room open, so one short-lived connection publishes the single
+ * `close` message and drops the socket. A broker that never answers gives up after eight seconds.
+ */
+export function announcePartyClosed(code: string): void {
+  const id = createParticipantId();
+  const transport = new PartyTransport(topicFor(normaliseCode(code)), id, {
+    onStatus: (status) => {
+      if (status !== 'live') return;
+      transport.publish(JSON.stringify({ t: 'close', v: 1, id }));
+      setTimeout(() => transport.stop(), 400);
+    },
+  });
+  transport.start();
+  setTimeout(() => transport.stop(), 8000);
 }
 
 /** For the screen: "2 watching" and "via broker.emqx.io" want the same short name. */

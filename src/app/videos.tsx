@@ -17,7 +17,8 @@ import { avoidProvider, avoidStreamHost, forgetStream, resolveDownloadStream, re
 import { isPlaylist, noteProviderMessage, sweepProviders } from '../services/videoSearch/sources';
 import { MODE_LABEL, cycleShelf, deckRank, openDecks, type Deck, type DeckItem } from '../services/decks';
 import { parseInvite, shareMessage } from '../services/party/sync';
-import type { PartyIntent } from '../services/party/room';
+import { announcePartyClosed, type PartyIntent } from '../services/party/room';
+import { listSavedParties, removeParty, saveParty, touchParty, type SavedParty } from '../services/party/registry';
 import { partyChipLabel, useParty } from '../services/party/useParty';
 import {
   continueWatching,
@@ -68,6 +69,8 @@ type Track = {
   episode?: number | null;
   // What the row already knew about its length, so a resume card has a denominator before the stream does.
   duration?: number | null;
+  /** For a stream that insists on it (a live channel's User-Agent/Referer), applied to the media request. */
+  headers?: Record<string, string>;
 };
 // One list, both kinds: films and shows are searched together and each row says which it is.
 //
@@ -249,6 +252,8 @@ export default function VideosScreen() {
   const [decks, setDecks] = useState<Deck[]>([]);
   // Where the person got to, per episode key: the shelf at the top and the bars on the episode rows.
   const [watched, setWatched] = useState<WatchEntry[]>([]);
+  /** Parties this device has joined, for the shelf on the home page (a week of no use ends one). */
+  const [savedParties, setSavedParties] = useState<SavedParty[]>([]);
   // A position to seek to once the player is ready, and an episode key to start once the item loads.
   const pendingSeek = useRef<number | null>(null);
   /** The episode that has already been advanced from, so the two end-of-file signals cannot both fire. */
@@ -382,6 +387,42 @@ export default function VideosScreen() {
     },
     onIntent: (intent, seekTo, playing) => openFromParty(intent, seekTo, playing),
   });
+
+  // Every party open on this screen is a saved party: the card is what makes leaving and coming back
+  // need no code at all. Written once the room, the item and the playing track are all known.
+  useEffect(() => {
+    if (!party.active || !party.code || !item || !nowPlaying) return;
+    const intent: PartyIntent = {
+      itemId: item.id,
+      season: nowPlaying.season ?? null,
+      episode: nowPlaying.episode ?? null,
+    };
+    const subtitle =
+      nowPlaying.season != null && nowPlaying.episode != null
+        ? 'S' + nowPlaying.season + ' E' + nowPlaying.episode
+        : 'Film';
+    let alive = true;
+    void saveParty({
+      code: party.code,
+      intent,
+      title: item.title || nowPlaying.show || nowPlaying.title || 'Watch party',
+      subtitle,
+      poster: item.thumb ?? '',
+    }).then((list) => alive && setSavedParties(list));
+    return () => {
+      alive = false;
+    };
+  }, [party.active, party.code, item, nowPlaying]);
+
+  // Leaving a room — or a room that someone deleted for us — is the moment the shelf changed.
+  useEffect(() => {
+    if (party.active) return;
+    let alive = true;
+    void listSavedParties().then((list) => alive && setSavedParties(list));
+    return () => {
+      alive = false;
+    };
+  }, [party.active, party.code]);
 
   // Which stream the audio language has already been settled for, so it is decided once per stream rather
   // than on every status event.
@@ -758,6 +799,7 @@ export default function VideosScreen() {
     // The shelves are chosen per mount, never per render, so scrolling or opening the player cannot
     // change them.
     void continueWatching().then((entries) => alive && setWatched(entries));
+    void listSavedParties().then((list) => alive && setSavedParties(list));
     // Shelves arrive one at a time and each is drawn the moment it lands, in their fixed order — the
     // front page used to wait for the slowest of twelve requests before showing anything.
     void openDecks((shelf) => {
@@ -1153,7 +1195,13 @@ export default function VideosScreen() {
     setWebPage(null);
     setWantPlay(true);
     try {
-      await player.replaceAsync(track.uri);
+      // A live channel can demand a User-Agent or Referer; the row carries them since the list stopped
+      // dropping those streams, and they have to ride on the media request itself.
+      await player.replaceAsync(
+        track.headers
+          ? { uri: track.uri, headers: track.headers, contentType: isPlaylist(track.uri) ? 'hls' : undefined }
+          : track.uri,
+      );
       player.play();
     } catch (e) {
       setPlaylist(null);
@@ -1198,6 +1246,48 @@ export default function VideosScreen() {
     void Share.share({ message }).catch(() => {
       // A cancelled share sheet is not an error worth reporting.
     });
+  }
+
+  /**
+   * Reopen a saved party from the shelf — no code typed.
+   *
+   * The room is started on the same code and seeded with what that party was watching, so this device is the
+   * one holding the state until somebody else joins. That is what "persistent with nobody in it" means here:
+   * a saved code that can always be opened again.
+   */
+  function resumeParty(saved: SavedParty) {
+    if (!party.resume(saved.code, { intent: saved.intent, position: 0, playing: false })) {
+      void removeParty(saved.code).then(setSavedParties);
+      return;
+    }
+    setPartyError('');
+    setPartyOpen(false);
+    pendingStart.current = {
+      season: saved.intent.season,
+      episode: saved.intent.episode,
+      positionSec: 0,
+      playing: false,
+    };
+    void openItem(saved.intent.itemId, { keepParty: true });
+    void touchParty(saved.code).then(setSavedParties);
+  }
+
+  /** Deleting is anyone's to do: the close goes to the room so every listening copy goes with it. */
+  function deleteSavedParty(saved: SavedParty) {
+    const doIt = () => {
+      if (party.active && party.code === saved.code) party.close();
+      else announcePartyClosed(saved.code);
+      void removeParty(saved.code).then(setSavedParties);
+    };
+    if (Platform.OS === 'web') {
+      const ask = (globalThis as { confirm?: (m: string) => boolean }).confirm;
+      if (ask?.('Delete this watch party for everyone who joined?')) doIt();
+      return;
+    }
+    Alert.alert('Delete this watch party?', 'Everyone who joined will lose it.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: doIt },
+    ]);
   }
 
   /** Start a room on what is playing *right now*, then spread it. */
@@ -1322,6 +1412,7 @@ export default function VideosScreen() {
         season: e.season,
         episode: e.episode,
         duration: e.seconds,
+        headers: e.headers,
       };
     });
     if (forcePositionSec != null) {
@@ -1807,10 +1898,92 @@ export default function VideosScreen() {
   }
 
   function deckBlock() {
+    // WATCH PARTIES — the one rail that is a way in rather than a suggestion. Sits above Continue
+    // watching: a party somebody was invited to is the thing they came here to get back to.
+    const partyRail = savedParties.length > 0 && (
+      <View style={{ marginBottom: 20 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, marginBottom: 10 }}>
+          <Text
+            numberOfLines={1}
+            style={[styles.label, { color: vt.muted, flex: 1, paddingHorizontal: 0, marginTop: 0, marginBottom: 0 }]}
+          >
+            WATCH PARTIES
+          </Text>
+        </View>
+        <FlatList
+          horizontal
+          data={savedParties}
+          keyExtractor={(p) => p.code}
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ paddingHorizontal: 18 }}
+          initialNumToRender={4}
+          windowSize={4}
+          renderItem={({ item: saved }) => (
+            <View style={{ width: RAIL_CARD_WIDTH, marginRight: 12 }}>
+              <Pressable
+                onPress={() => resumeParty(saved)}
+                accessibilityRole="button"
+                accessibilityLabel={'Rejoin watch party ' + saved.title}
+              >
+                <View style={[styles.deckArt, { backgroundColor: vt.surface, borderColor: vt.hairline }]}>
+                  {saved.poster ? (
+                    <Image source={{ uri: saved.poster }} style={{ width: '100%', height: '100%' }} />
+                  ) : (
+                    <Text style={{ color: vt.muted, fontWeight: '800', fontSize: 22 }}>
+                      {saved.title.slice(0, 2).toUpperCase()}
+                    </Text>
+                  )}
+                  <View pointerEvents="none" style={styles.deckFade}>
+                    {Array.from({ length: 8 }).map((_, i) => (
+                      <View
+                        key={i}
+                        style={{ flex: 1, backgroundColor: 'rgba(8,9,12,' + (0.055 * (i + 1)).toFixed(3) + ')' }}
+                      />
+                    ))}
+                  </View>
+                  <View style={styles.deckTitleBox} pointerEvents="none">
+                    <Text numberOfLines={1} style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>
+                      {saved.title}
+                    </Text>
+                    <Text numberOfLines={1} style={{ color: '#D8DCE6', fontSize: 11, marginTop: 2 }}>
+                      {saved.subtitle}
+                    </Text>
+                  </View>
+                </View>
+                <Text numberOfLines={1} style={{ color: vt.muted, fontSize: 11, marginTop: 5 }}>
+                  {party.active && party.code === saved.code ? 'In this room' : 'Rejoin · no code'}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => deleteSavedParty(saved)}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel={'Delete watch party ' + saved.title}
+                style={{
+                  position: 'absolute',
+                  top: 6,
+                  right: 6,
+                  width: 24,
+                  height: 24,
+                  borderRadius: 12,
+                  backgroundColor: '#000000AA',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>{'\u2715'}</Text>
+              </Pressable>
+            </View>
+          )}
+        />
+      </View>
+    );
+
     if (deckLoading) {
       // Two rails of skeletons: the shape of what is coming, not a spinner over the whole screen.
       return (
         <View>
+          {partyRail}
           {[0, 1].map((row) => (
             <View key={row} style={{ marginBottom: 18 }}>
               <View style={{ paddingHorizontal: 18, marginBottom: 10 }}>
@@ -1831,9 +2004,12 @@ export default function VideosScreen() {
     }
     if (decks.length === 0) {
       return (
-        <Text style={{ color: vt.muted, textAlign: 'center', padding: 32 }}>
-          Couldn&apos;t load anything right now — tap ⟳ or reopen the screen.
-        </Text>
+        <View>
+          {partyRail}
+          <Text style={{ color: vt.muted, textAlign: 'center', padding: 32 }}>
+            Couldn&apos;t load anything right now — tap ⟳ or reopen the screen.
+          </Text>
+        </View>
       );
     }
     // Continue watching sits above the shelves, because the one thing a person is most likely to want is the
@@ -1916,6 +2092,7 @@ export default function VideosScreen() {
     // grid of pairs showed four and pushed every other shelf below the fold.
     return (
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 12 }}>
+        {partyRail}
         {resumeRail}
         {decks.map((shelf) => (
           <View key={shelf.id} style={{ marginBottom: 20 }}>

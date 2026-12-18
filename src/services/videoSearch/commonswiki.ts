@@ -66,10 +66,12 @@ interface WikiSearchQuery {
 interface WikiImageInfo {
   title: string;
   url: string;
+  thumburl?: string;
   mime: string;
   size: number;
   ext: string;
   missing: boolean;
+  extmetadata?: Record<string, { value?: string }>;
 }
 interface WikiImageInfoQuery {
   pages: Record<string, WikiImageInfo>;
@@ -122,8 +124,9 @@ export async function searchCommons(query: string, page = 1): Promise<{ results:
     'format=json',
     'list=search',
     'srnamespace=6',
-    'srwhat=text',
-    'srsearch=' + encodeURIComponent(terms),
+    // Video files only: the File namespace also holds images, sounds and documents, and a full-text
+    // search for a film title matched plenty of those.
+    'srsearch=' + encodeURIComponent('filetype:video ' + terms),
     'srlimit=' + PAGE_SIZE,
     'sroffset=' + (page - 1) * PAGE_SIZE,
     'origin=*',
@@ -133,6 +136,13 @@ export async function searchCommons(query: string, page = 1): Promise<{ results:
   const parsed = wiki<WikiSearchResponse>(json);
   const docs: WikiSearchDoc[] = parsed.query.search || [];
   const total = Number(parsed.query.searchinfo.totalhits || 0);
+  // A still for every card, in one batched call; a failure here only leaves the cards without pictures.
+  let info: Record<string, WikiImageInfo> = {};
+  try {
+    info = await imageInfo(docs.map((d) => d.title), 240);
+  } catch {
+    info = {};
+  }
   return {
     total,
     results: docs.map((d) => ({
@@ -141,19 +151,21 @@ export async function searchCommons(query: string, page = 1): Promise<{ results:
       year: '',
       runtime: '',
       publicDomain: true,
-      thumb: '',
+      thumb: info[d.title]?.thumburl ?? '',
     })),
   };
 }
 
 // Batch metadata for every title in one API call. `alltitles` accepts a `|`-joined list and returns
 // the ones that exist; missing ones come back with an empty page.
-async function imageInfo(titles: string[]): Promise<Record<string, WikiImageInfo>> {
+async function imageInfo(titles: string[], thumbWidth = 0): Promise<Record<string, WikiImageInfo>> {
   const encoded = titles.map((t) => encodeURIComponent(t)).join('|');
   const url =
     COMMONS_API +
-    '?action=query&format=json&prop=imageinfo&iiprop=url%7Cmime%7Csize&' +
-    'titles=' +
+    '?action=query&format=json&prop=imageinfo&iiprop=url%7Cmime%7Csize%7Cextmetadata' +
+    '&iiextmetadatafilter=ImageDescription%7CArtist' +
+    (thumbWidth ? '&iiurlwidth=' + thumbWidth : '') +
+    '&titles=' +
     encoded +
     '&formatversion=2&origin=*';
   const json = await getJson(url);
@@ -170,7 +182,7 @@ export async function loadCommonsItem(id: string): Promise<VideoItem> {
   const shortId = id.replace(/^commons:/, '');
   const encoded = encodeURIComponent(shortId);
 
-  const info = await imageInfo(['File:' + encoded]);
+  const info = await imageInfo(['File:' + encoded], 480);
   const meta = info['File:' + encoded];
   if (!meta) throw new Error('This video was not found on Wikimedia Commons.');
 
@@ -192,12 +204,20 @@ export async function loadCommonsItem(id: string): Promise<VideoItem> {
     seconds: null,
   }];
 
+  // The description comes back from MediaWiki as HTML: the tags go, the words stay.
+  const rawDescription = String(meta.extmetadata?.ImageDescription?.value ?? '');
+  const description = rawDescription
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
   return {
     id: shortId,
     title: episodes[0].title,
     year: '',
-    description: '',
+    description,
     publicDomain: true,
+    thumb: meta.thumburl ?? '',
     episodes,
   };
 }

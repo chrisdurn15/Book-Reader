@@ -21,6 +21,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { createSecret, driftAction, inSync, normaliseCode } from './sync';
 import { PartyRoom, type PartyIntent, type PartyStatus } from './room';
+import { removeParty } from './registry';
 
 export type PartyControls = {
   /** The player's playhead, in seconds. */
@@ -63,7 +64,17 @@ export type PartyView = {
   notice: string;
   start: (seed: PartySeed) => string;
   join: (codeOrLink: string) => boolean;
+  /**
+   * Reopen a saved party: the same code, seeded with what it was watching.
+   *
+   * A saved party with nobody in it has no live state to answer a `hello`, so an ordinary join would wait
+   * for a message nobody sends. Starting the same code with the saved intent makes this device the one
+   * holding the state, and the next person to tap the card hears it.
+   */
+  resume: (codeOrLink: string, seed: PartySeed) => boolean;
   leave: () => void;
+  /** Delete the party for everyone who has joined, then leave it. */
+  close: () => void;
   extend: () => void;
   canExtend: boolean;
   /** A person here pressed play/pause/seek. */
@@ -173,7 +184,19 @@ export function useParty(controls: PartyControls): PartyView {
     if (!current) return;
     const aim = current.target();
     if (!aim || !aim.playing) return;
-    if (pauseClock.current != null && current.actionClock <= pauseClock.current) return;
+    if (pauseClock.current != null && current.actionClock <= pauseClock.current) {
+      // Named, because this is the one refusal that leaves a device paused while the room runs — the symptom is a
+      // picture that keeps jumping forward to keep up and never plays, and from outside there is no way to tell it
+      // apart from a broken button.
+      console.log(
+        '[party] play held: the room has not acted since the pause (' +
+          current.actionClock +
+          ' <= ' +
+          pauseClock.current +
+          ')',
+      );
+      return;
+    }
     controlsRef.current.play();
   }, []);
 
@@ -246,15 +269,18 @@ export function useParty(controls: PartyControls): PartyView {
         suppressUntil.current = now + SUPPRESS_MS;
         track.current = null;
         if (aim.playing) {
-          // Starting: line up with where the room is *now*, then go. Without this the two sides start from wherever
-          // each one happened to be paused, and the first seconds are spent closing a gap that was there from the
-          // beginning.
-          if (Math.abs(position - aim.position) > 0.75) ctrl.seek(aim.position);
+          // Starting: **play first, correct second.**
+          //
+          // Seeking and then calling play() in the same tick is a race the browser can lose: setting `currentTime`
+          // starts a seek, and a `play()` issued into that seek is sometimes abandoned, which leaves the picture
+          // frozen while the room runs on. The drift loop below aligns the two within a second of real playback, and
+          // a second of being slightly off is invisible next to a film that will not start at all.
           partyPlay();
         } else {
           // Stopping: land on the position captured when somebody pressed pause, not on whatever this device had
           // drifted to. This one line is most of what "stops everyone at the same moment" means — pausing where you
-          // happen to be leaves each side frozen a different distance into the film.
+          // happen to be leaves each side frozen a different distance into the film. Order is harmless here, because
+          // nothing is in flight to be aborted.
           if (Math.abs(position - aim.position) > 0.75) ctrl.seek(aim.position);
           ctrl.pause();
           pauseClock.current = current.actionClock;
@@ -313,8 +339,35 @@ export function useParty(controls: PartyControls): PartyView {
             setActive(false);
             setStatus('idle');
           },
+          onClosed: () => {
+            // Someone deleted the party. Forget it here too, and stop following the room.
+            showNotice('This party was deleted');
+            void removeParty(roomCode);
+            room.current?.leave();
+            room.current = null;
+            setActive(false);
+            setStatus('idle');
+            setPeers([]);
+            setBehind(null);
+            setCode('');
+          },
           onRemoteState: (state) => {
             const ctrl = controlsRef.current;
+
+            /**
+             * The pause latch, set or cleared **before** anything that can return early.
+             *
+             * A play carries a clock that `outranksLocal` has already accepted as newer than this device's own last
+             * action, so a play arriving here is somebody's press and the latch must open. Leaving it closed is what
+             * happened before: the phone paused (latching this side), pressed play again, and the web stayed paused —
+             * the latch outlived the pause it was guarding, the drift loop kept seeking towards a running room, and the
+             * picture skipped forward forever without ever playing.
+             *
+             * It sits above the intent branch for the same reason: a device whose episode differs returns there, and
+             * anything set after that return would never run for it again.
+             */
+            if (state.playing) pauseClock.current = null;
+            else pauseClock.current = room.current?.actionClock ?? null;
 
             // A different episode is a real change of subject: it cannot be done by seeking, so the intent goes up to
             // the screen rather than the position.
@@ -357,15 +410,17 @@ export function useParty(controls: PartyControls): PartyView {
             // state arriving while this device has nothing on screen, or is still resolving, must not start playback
             // of something the person has not asked for yet; the loop below picks the correction up the moment the
             // right thing is ready.
-            // Recorded before any early return: the room is stopped from this moment on, whether or not this device
-            // is in a position to obey it yet.
-            if (!state.playing) pauseClock.current = room.current?.actionClock ?? null;
             if (!ctrl.ready()) return;
             const aim = room.current?.target();
             if (!aim || aim.playing === ctrl.playing()) return;
-            if (Math.abs(ctrl.position() - aim.position) > 0.75) ctrl.seek(aim.position);
-            if (aim.playing) partyPlay();
-            else ctrl.pause();
+            // Same ordering as the loop: a resume plays first and is aligned afterwards, because a seek issued in the
+            // same tick as `play()` can abort it. A pause seeks first and stops, because nothing is in flight then.
+            if (aim.playing) {
+              partyPlay();
+            } else {
+              if (Math.abs(ctrl.position() - aim.position) > 0.75) ctrl.seek(aim.position);
+              ctrl.pause();
+            }
             suppressUntil.current = Date.now() + SUPPRESS_MS;
             track.current = null;
           },
@@ -408,6 +463,37 @@ export function useParty(controls: PartyControls): PartyView {
     },
     [build],
   );
+
+  const resume = useCallback(
+    (codeOrLink: string, seed: PartySeed) => {
+      const parsed = normaliseCode(codeOrLink);
+      if (parsed.replace(/-/g, '').length !== 12) return false;
+      const instance = build(parsed);
+      instance.start(seed);
+      setActive(true);
+      setStatus('connecting');
+      setPeers([instance.id]);
+      return true;
+    },
+    [build],
+  );
+
+  const close = useCallback(() => {
+    const current = room.current;
+    // `closeParty()` sends the close and leaves the socket a moment later; the screen forgets the room now.
+    if (current) current.closeParty();
+    room.current = null;
+    track.current = null;
+    suppressUntil.current = 0;
+    lastIntentKey.current = '';
+    pauseClock.current = null;
+    setActive(false);
+    setStatus('idle');
+    setPeers([]);
+    setCode('');
+    setBehind(null);
+    controlsRef.current.setRate(1);
+  }, []);
 
   const leave = useCallback(() => {
     room.current?.leave();
@@ -486,7 +572,9 @@ export function useParty(controls: PartyControls): PartyView {
     notice,
     start,
     join,
+    resume,
     leave,
+    close,
     extend,
     canExtend,
     noteLocal,

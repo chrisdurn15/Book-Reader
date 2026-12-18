@@ -244,6 +244,12 @@ export function inSync(current: number, target: number): boolean {
 // Rooms (§4.1): no owner, the last one out closes it, and two hours caps it
 
 export const ROOM_LIFETIME_MS = 2 * 60 * 60 * 1000;
+/**
+ * How long a saved party survives without being used (§13.1). The room's own expiry is this now instead of
+ * the two hours: a party is not cut off mid-film, and it is not a permanent invitation either — a week with
+ * nobody using it ends it.
+ */
+export const PARTY_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** Silence for this long and there is nobody left to be in a room with. */
 export const PRESENCE_TIMEOUT_MS = 18 * 1000;
 

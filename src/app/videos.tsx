@@ -501,8 +501,10 @@ export default function VideosScreen() {
     }
     if (status === 'readyToPlay' && wantPlay) {
       setWantPlay(false);
-      if (startPaused.current) {
+      if (startPaused.current || (party.active && !party.roomPlaying)) {
         // Loaded at the right moment, and waiting: the room is paused, so this side is too (§4.2, criterion 4).
+        // Without the room gate a pause arriving mid-load left `wantPlay` armed, and the stream auto-played the
+        // moment it became ready — a video starting on its own right after somebody pressed pause.
         startPaused.current = false;
       } else {
         player.play();
@@ -668,7 +670,7 @@ export default function VideosScreen() {
     // person or the system — the party's own `play()`/`pause()` calls arrive inside a suppression window and are
     // filtered there rather than here. A rebuffer is filtered here, because a stalled player reports "not playing"
     // on some platforms without anybody having pressed anything.
-    if (playerStatus.current !== 'loading') party.noteLocal();
+    if (playerStatus.current !== 'loading') party.noteLocal(isPlaying);
   });
 
   /**
@@ -2421,6 +2423,18 @@ export default function VideosScreen() {
           whenever there is no item list to be a header of (a downloaded video played from the shelf). */}
       {(!playerInList || !showingItem) && nowPlaying ? playerBlock : null}
       {resolvingBlock}
+      {party.blocked && !resolving && (
+        <View style={[styles.resolvingRow, { backgroundColor: vt.surface, borderColor: vt.hairline }]}>
+          <Text style={{ flex: 1, color: vt.text, fontSize: 13, lineHeight: 19 }}>
+            {Platform.OS === 'web'
+              ? 'The browser is waiting for a tap before it will play — everyone else is running.'
+              : 'Tap to start playback with the room.'}
+          </Text>
+          <Pressable onPress={() => party.tapToPlay()} hitSlop={10} accessibilityRole="button">
+            <Text style={{ color: vt.accent, fontWeight: '800' }}>Tap to play</Text>
+          </Pressable>
+        </View>
+      )}
       {!!playError && (
         <View style={[styles.resolvingRow, { backgroundColor: vt.surface, borderColor: vt.hairline }]}>
           <Text style={{ flex: 1, color: vt.text, fontSize: 13, lineHeight: 19 }}>{playError}</Text>

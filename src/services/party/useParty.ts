@@ -61,6 +61,12 @@ export type PartyView = {
   behind: number | null;
   /** Whether the room is playing, so "in sync" is never claimed of a paused room. */
   playing: boolean;
+  /** What the room's last state says (not the local player): the screen's deferred autoplay defers to it. */
+  roomPlaying: boolean;
+  /** A party-initiated play never started: the platform needs a tap (browser autoplay policy). */
+  blocked: boolean;
+  /** Pressing this is the user gesture the platform wants; call it straight from the press handler. */
+  tapToPlay: () => void;
   notice: string;
   start: (seed: PartySeed) => string;
   join: (codeOrLink: string) => boolean;
@@ -77,8 +83,8 @@ export type PartyView = {
   close: () => void;
   extend: () => void;
   canExtend: boolean;
-  /** A person here pressed play/pause/seek. */
-  noteLocal: () => void;
+  /** A person here pressed play/pause/seek. `playing` is the event's answer when there is one. */
+  noteLocal: (playing?: boolean) => void;
   /** The episode changed here, so the room should change too. */
   noteIntent: (intent: PartyIntent) => void;
   dismissNotice: () => void;
@@ -86,6 +92,17 @@ export type PartyView = {
 
 /** Long enough for the player to apply a seek or a rate and report it, short enough not to miss a real press. */
 const SUPPRESS_MS = 1200;
+/**
+ * How close to the pause position is close enough: the same dead zone `inSync` uses. Two devices pausing
+ * "at the same moment" from wherever each had drifted to is not the same moment, and the room names one frame.
+ */
+const PAUSE_ALIGN_SEC = 0.25;
+/**
+ * How long the party keeps asking a player to start before concluding the platform refused. A browser
+ * that wants a user gesture does not report an error — the video simply stays paused — so the only signal
+ * is that nothing started after the ask.
+ */
+const BLOCKED_AFTER_MS = 4000;
 /** A rate nudge is a few seconds of 1.02×, not a new speed setting. */
 const NUDGE_MS = 4000;
 
@@ -139,6 +156,18 @@ export function useParty(controls: PartyControls): PartyView {
    */
   const pauseClock = useRef<number | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** When the party last asked the player to play. 0 when it is not asking; used to spot a silent refusal. */
+  const playAskedAt = useRef(0);
+  const blockedRef = useRef(false);
+  const [blocked, setBlocked] = useState(false);
+  /** The room's last state — not the local player's — so a deferred autoplay cannot start a paused room. */
+  const [roomPlaying, setRoomPlaying] = useState(false);
+
+  const markBlocked = useCallback((on: boolean) => {
+    if (blockedRef.current === on) return;
+    blockedRef.current = on;
+    setBlocked(on);
+  }, []);
 
   const showNotice = useCallback((text: string) => {
     if (!text) return;
@@ -197,6 +226,8 @@ export function useParty(controls: PartyControls): PartyView {
       );
       return;
     }
+    // First ask, not every retry: the elapsed time since the first ask is what says the platform refused.
+    if (playAskedAt.current === 0) playAskedAt.current = Date.now();
     controlsRef.current.play();
   }, []);
 
@@ -224,6 +255,11 @@ export function useParty(controls: PartyControls): PartyView {
       const position = ctrl.position();
       const isPlaying = ctrl.playing();
       setPlaying(isPlaying);
+      if (isPlaying) {
+        // It started: whatever was asked for, it worked.
+        if (blockedRef.current) markBlocked(false);
+        playAskedAt.current = 0;
+      }
 
       // ---- 1. Did a person act here? ------------------------------------------------------
       // Compare the playhead with where the clock says it should be. Inside a suppression window the answer is
@@ -235,7 +271,11 @@ export function useParty(controls: PartyControls): PartyView {
         const elapsed = Math.max(0, (now - prev.at) / 1000);
         const predicted = prev.playing ? prev.position + elapsed : prev.position;
         const strayed = Math.abs(position - predicted) > (prev.playing ? 2.2 : 1.0);
-        localAction = isPlaying !== prev.playing || strayed;
+        // A player that flips `playing` to true while the playhead does not move is not a play — the web
+        // player does this after a source swap when the browser refused to start. Publishing it as a local
+        // action would tell the whole room to play, which is a video starting with nobody having pressed play.
+        const unbackedPlay = isPlaying && !prev.playing && position <= prev.position + 0.05;
+        localAction = !unbackedPlay && (isPlaying !== prev.playing || strayed);
       }
       track.current = { position, playing: isPlaying, at: now };
 
@@ -250,6 +290,7 @@ export function useParty(controls: PartyControls): PartyView {
       const aim = current.target();
       if (current.isActor) {
         // We are what everyone else is following: nothing to correct, but the indicator still reads true.
+        if (aim) setRoomPlaying(aim.playing);
         pushBehind(aim ? aim.behind : null);
         setCanExtend(current.canExtend);
         return;
@@ -258,6 +299,7 @@ export function useParty(controls: PartyControls): PartyView {
         pushBehind(null);
         return;
       }
+      setRoomPlaying(aim.playing);
       pushBehind(aim.behind);
       setCanExtend(current.canExtend);
 
@@ -275,22 +317,43 @@ export function useParty(controls: PartyControls): PartyView {
           // starts a seek, and a `play()` issued into that seek is sometimes abandoned, which leaves the picture
           // frozen while the room runs on. The drift loop below aligns the two within a second of real playback, and
           // a second of being slightly off is invisible next to a film that will not start at all.
-          partyPlay();
-        } else {
-          // Stopping: land on the position captured when somebody pressed pause, not on whatever this device had
-          // drifted to. This one line is most of what "stops everyone at the same moment" means — pausing where you
-          // happen to be leaves each side frozen a different distance into the film. Order is harmless here, because
-          // nothing is in flight to be aborted.
-          if (Math.abs(position - aim.position) > 0.75) ctrl.seek(aim.position);
-          ctrl.pause();
-          pauseClock.current = current.actionClock;
+          if (!blockedRef.current) partyPlay();
+          // A play the player never answers. A browser refuses `play()` without a user gesture and reports
+          // no error; after asking for a few seconds, stop asking and say so — the tap the screen then offers
+          // is the only thing that unblocks it.
+          const askedAt = playAskedAt.current;
+          if (askedAt && now - askedAt > BLOCKED_AFTER_MS) markBlocked(true);
+          return;
         }
+        // Stopping: **land on the pauser's frame.** Pausing where each side happened to be leaves the two
+        // frozen at different moments, which is exactly what "everyone at the pause time" is not. The seek
+        // comes before the stop (nothing is in flight to abort) and uses the 0.25 s dead zone, not a whole
+        // second of tolerance.
+        if (Math.abs(position - aim.position) > PAUSE_ALIGN_SEC) ctrl.seek(aim.position);
+        ctrl.pause();
+        pauseClock.current = current.actionClock;
+        markBlocked(false);
+        playAskedAt.current = 0;
         return;
       }
 
       if (!aim.playing) {
         // A paused room is not drifting, which is also why scrubbing locally while paused is free (§4.3).
+        markBlocked(false);
+        playAskedAt.current = 0;
         if (now > nudgingUntil.current) ctrl.setRate(1);
+        return;
+      }
+
+      // A playhead that has not moved for a whole tick while the player claims to be running. A web player can
+      // report `playing` after a source swap when the browser then refused to start it; chasing that with a seek
+      // every second is the picture "skipping forward" without ever playing. Ask for a play instead — a play is
+      // idempotent, and a seek is not.
+      const moved = !prev || !prev.playing || position - prev.position > 0.05;
+      if (!moved) {
+        if (!blockedRef.current) partyPlay();
+        const askedAt = playAskedAt.current;
+        if (askedAt && now - askedAt > BLOCKED_AFTER_MS) markBlocked(true);
         return;
       }
 
@@ -310,7 +373,7 @@ export function useParty(controls: PartyControls): PartyView {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [active, pushBehind, partyPlay]);
+  }, [active, pushBehind, partyPlay, markBlocked]);
 
   // -------------------------------------------------------------------------------------------
   // Lifecycle
@@ -353,6 +416,7 @@ export function useParty(controls: PartyControls): PartyView {
           },
           onRemoteState: (state) => {
             const ctrl = controlsRef.current;
+            setRoomPlaying(state.playing);
 
             /**
              * The pause latch, set or cleared **before** anything that can return early.
@@ -412,15 +476,34 @@ export function useParty(controls: PartyControls): PartyView {
             // right thing is ready.
             if (!ctrl.ready()) return;
             const aim = room.current?.target();
-            if (!aim || aim.playing === ctrl.playing()) return;
-            // Same ordering as the loop: a resume plays first and is aligned afterwards, because a seek issued in the
-            // same tick as `play()` can abort it. A pause seeks first and stops, because nothing is in flight then.
-            if (aim.playing) {
-              partyPlay();
-            } else {
-              if (Math.abs(ctrl.position() - aim.position) > 0.75) ctrl.seek(aim.position);
-              ctrl.pause();
+            if (!aim) return;
+
+            if (!aim.playing) {
+              // A pause is alignment even when this side is already paused: both may have stopped at slightly
+              // different moments, and the room names the pauser's frame. Only touch the player when something
+              // actually changed, so a paused heartbeat does not wipe the local-action reference every 2 s.
+              let applied = false;
+              if (Math.abs(ctrl.position() - aim.position) > PAUSE_ALIGN_SEC) {
+                ctrl.seek(aim.position);
+                applied = true;
+              }
+              if (ctrl.playing()) {
+                ctrl.pause();
+                applied = true;
+              }
+              if (applied) {
+                suppressUntil.current = Date.now() + SUPPRESS_MS;
+                track.current = null;
+              }
+              markBlocked(false);
+              playAskedAt.current = 0;
+              return;
             }
+
+            // A playing state. Same ordering as the loop: a resume plays first and is aligned afterwards, because
+            // a seek issued in the same tick as `play()` can abort it.
+            if (ctrl.playing()) return;
+            partyPlay();
             suppressUntil.current = Date.now() + SUPPRESS_MS;
             track.current = null;
           },
@@ -435,7 +518,7 @@ export function useParty(controls: PartyControls): PartyView {
       setActive(false);
       return instance;
     },
-    [showNotice, partyPlay],
+    [showNotice, partyPlay, markBlocked],
   );
 
   const start = useCallback(
@@ -445,9 +528,12 @@ export function useParty(controls: PartyControls): PartyView {
       setActive(true);
       setStatus('connecting');
       setPeers([instance.id]);
+      playAskedAt.current = 0;
+      markBlocked(false);
+      setRoomPlaying(seed.playing);
       return instance.code;
     },
-    [build],
+    [build, markBlocked],
   );
 
   const join = useCallback(
@@ -459,9 +545,11 @@ export function useParty(controls: PartyControls): PartyView {
       setActive(true);
       setStatus('connecting');
       setPeers([instance.id]);
+      playAskedAt.current = 0;
+      markBlocked(false);
       return true;
     },
-    [build],
+    [build, markBlocked],
   );
 
   const resume = useCallback(
@@ -473,9 +561,12 @@ export function useParty(controls: PartyControls): PartyView {
       setActive(true);
       setStatus('connecting');
       setPeers([instance.id]);
+      playAskedAt.current = 0;
+      markBlocked(false);
+      setRoomPlaying(seed.playing);
       return true;
     },
-    [build],
+    [build, markBlocked],
   );
 
   const close = useCallback(() => {
@@ -492,8 +583,11 @@ export function useParty(controls: PartyControls): PartyView {
     setPeers([]);
     setCode('');
     setBehind(null);
+    playAskedAt.current = 0;
+    markBlocked(false);
+    setRoomPlaying(false);
     controlsRef.current.setRate(1);
-  }, []);
+  }, [markBlocked]);
 
   const leave = useCallback(() => {
     room.current?.leave();
@@ -507,34 +601,65 @@ export function useParty(controls: PartyControls): PartyView {
     setPeers([]);
     setCode('');
     setBehind(null);
+    playAskedAt.current = 0;
+    markBlocked(false);
+    setRoomPlaying(false);
     // A rate left at 0.98 or 1.02 after a nudge would follow the person out of the room.
     controlsRef.current.setRate(1);
-  }, []);
+  }, [markBlocked]);
+
+  /**
+   * The tap the platform was waiting for.
+   *
+   * A browser blocks `play()` with sound until the page gets a user gesture. This is called straight from
+   * the press handler so the call is inside the gesture, which is the only place it is allowed. The room is
+   * still paused or playing on its own terms; this only starts this device's player.
+   */
+  const tapToPlay = useCallback(() => {
+    const current = room.current;
+    if (!current) return;
+    markBlocked(false);
+    playAskedAt.current = Date.now();
+    // Tapping play is a deliberate act: the pause latch must not hold it.
+    if (current.target()?.playing) pauseClock.current = null;
+    controlsRef.current.play();
+  }, [markBlocked]);
 
   const extend = useCallback(() => {
     room.current?.extend();
     setCanExtend(room.current?.canExtend ?? false);
   }, []);
 
-  const noteLocal = useCallback(() => {
-    const current = room.current;
-    if (!current) return;
-    // Decide by *what the room says*, not by a stopwatch.
-    //
-    // The room's last word is the reference: a change that agrees with it is the party's own doing — that is the echo
-    // to suppress — and a change that disagrees can only have come from a person, which must always win. The first
-    // version used a 1.2 s timer instead, and the consequence was the bug where pressing pause made the video start
-    // again a second later: the pause arrived inside the window, was dropped, the room still said "playing", and the
-    // drift loop politely pressed play.
-    const aim = current.target();
-    const mine = controlsRef.current.playing();
-    if (aim && aim.playing === mine) return;
-    current.publishLocal();
-    // A person pressed something. If it was pause, this is the clock playback may not restart behind.
-    pauseClock.current = mine ? null : current.actionClock;
-    suppressUntil.current = Date.now() + SUPPRESS_MS;
-    track.current = null;
-  }, []);
+  const noteLocal = useCallback(
+    (playing?: boolean) => {
+      const current = room.current;
+      if (!current) return;
+      // Decide by *what the room says*, not by a stopwatch.
+      //
+      // The room's last word is the reference: a change that agrees with it is the party's own doing — that is the echo
+      // to suppress — and a change that disagrees can only have come from a person, which must always win. The first
+      // version used a 1.2 s timer instead, and the consequence was the bug where pressing pause made the video start
+      // again a second later: the pause arrived inside the window, was dropped, the room still said "playing", and the
+      // drift loop politely pressed play.
+      const ctrl = controlsRef.current;
+      const aim = current.target();
+      // The playingChange event knows the new state; a getter read moments later can already have moved on
+      // (some players flip `playing` asynchronously). Prefer the event's answer when there is one.
+      const mine = typeof playing === 'boolean' ? playing : ctrl.playing();
+      if (aim && aim.playing === mine) return;
+      // Publish the position *now*, with the state the person just chose, so "pause at this frame" means this frame.
+      current.publishLocal({ position: ctrl.position(), playing: mine });
+      // A person pressed something. If it was pause, this is the clock playback may not restart behind.
+      pauseClock.current = mine ? null : current.actionClock;
+      setRoomPlaying(mine);
+      if (mine) playAskedAt.current = Date.now();
+      else playAskedAt.current = 0;
+      markBlocked(false);
+      suppressUntil.current = Date.now() + SUPPRESS_MS;
+      track.current = null;
+    },
+    [markBlocked],
+  );
 
   const noteIntent = useCallback((intent: PartyIntent) => {
     const current = room.current;
@@ -557,6 +682,7 @@ export function useParty(controls: PartyControls): PartyView {
     // enough for the other person's identical intent to arrive, look like a change of subject, and drive a second open
     // of the episode this side is already starting. Claiming the key here means the echo matches and is ignored.
     lastIntentKey.current = intent.itemId + '|' + String(intent.season) + '|' + String(intent.episode);
+    setRoomPlaying(true);
     suppressUntil.current = Date.now() + 4000;
     track.current = null;
   }, []);
@@ -569,7 +695,10 @@ export function useParty(controls: PartyControls): PartyView {
     relay,
     behind,
     playing,
+    roomPlaying,
+    blocked,
     notice,
+    tapToPlay,
     start,
     join,
     resume,

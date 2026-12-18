@@ -619,3 +619,20 @@ error, no event, no clue. Two honest fixes, and they can coexist:
 Either way the *room* keeps running while the tab waits for its tap: the drift loop will seek it into
 place once it finally plays, and it should show "waiting for a tap" rather than "in sync", because that
 is the truth.
+
+**What was built for it (all three in `useParty.ts`, 2026-12-18):**
+
+- **A pause is a frame, not an approximation.** Applying a pause seeks to the room's position whenever it is
+  more than 0.25 s away (`PAUSE_ALIGN_SEC`, the same dead zone `inSync` uses), and a paused state that arrives
+  while this side is already paused is aligned too — two people may have stopped at different frames, and
+  the room names the pauser's.
+- **A refused play is detected, not assumed.** A browser refuses `play()` without a gesture and reports no
+  error. After asking for four seconds with nothing starting (`BLOCKED_AFTER_MS`), the hook marks the play
+  blocked and stops asking; the screen shows "Tap to play", whose press calls `tapToPlay()` **inside** the
+  gesture. The screen also no longer starts a deferred `wantPlay` on `readyToPlay` while the room is paused
+  (`roomPlaying`) — a pause arriving mid-load used to let the stream auto-play the moment it became ready.
+- **A frozen playhead is not chased with seeks.** The web player can report `playing` after a source swap when
+  the browser then refused to start it; the drift loop now treats "claims playing, position did not advance"
+  as stalled and asks for a play (idempotent) instead of seeking (which is what made the web side skip
+  forward while never playing). The loop's local-action detection likewise ignores an unbacked `playing`
+  flip so it cannot be published to the room as a play.

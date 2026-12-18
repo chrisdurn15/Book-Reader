@@ -61,11 +61,17 @@ export function VideoStage({ player, style }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const volumeTrackRef = useRef<HTMLDivElement | null>(null);
+  /** True between mousedown and mouseup on the slider, so a drag keeps tracking after the pointer leaves it. */
+  const slidingVolume = useRef(false);
 
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
+  /** Whether the volume slider is out, which it is only while the pointer is over the mute button. */
+  const [volumeOpen, setVolumeOpen] = useState(false);
   /** Where the pointer is over the timeline, in pixels and in seconds. Null when it is elsewhere. */
   const [hover, setHover] = useState<{ x: number; seconds: number } | null>(null);
 
@@ -95,9 +101,30 @@ export function VideoStage({ player, style }: Props) {
         return was === next ? was : next;
       });
       setMuted((was) => (was === element.muted ? was : element.muted));
+      setVolume((was) => (Math.abs(was - element.volume) < 0.02 ? was : element.volume));
     };
     const timer = setInterval(tick, 250);
     return () => clearInterval(timer);
+  }, []);
+
+  /**
+   * Whether this frame is the fullscreen element.
+   *
+   * Needed because fullscreen has to change the *layout*, not just the size: outside it the picture is capped at
+   * `62vh` so the page below stays reachable, and inside it that cap is exactly wrong — the screen goes black around a
+   * video sitting in the top two-thirds. The browser's own fullscreen button never had this problem because it
+   * fullscreened the `<video>` itself; ours fullscreens the frame, so it keeps the controls, and therefore has to
+   * stretch them too.
+   */
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  useEffect(() => {
+    const doc = (globalThis as { document?: Document }).document;
+    if (!doc) return;
+    // The event is what reports fullscreen, not our button: Escape leaves fullscreen without the button being pressed,
+    // and a layout stuck in the fullscreen shape would then sit black on a normal page.
+    const onChange = () => setIsFullscreen(!!doc.fullscreenElement && doc.fullscreenElement === frameRef.current);
+    doc.addEventListener('fullscreenchange', onChange);
+    return () => doc.removeEventListener('fullscreenchange', onChange);
   }, []);
 
   const seekTo = (seconds: number) => {
@@ -120,7 +147,32 @@ export function VideoStage({ player, style }: Props) {
   const toggleMute = () => {
     const element = videoRef.current;
     if (!element) return;
+    // Un-muting a slider that was dragged to zero brings the volume back with it, rather than leaving a silent
+    // picture and a speaker that looks on.
+    if (element.muted && element.volume === 0) element.volume = 0.5;
     element.muted = !element.muted;
+    setMuted(element.muted);
+    setVolume(element.volume);
+  };
+
+  /** A vertical slider: full at the top, silent at the bottom, because that is the direction a speaker faces. */
+  const volumeAt = (clientY: number): number | null => {
+    const track = volumeTrackRef.current;
+    if (!track) return null;
+    const rect = track.getBoundingClientRect();
+    if (rect.height <= 0) return null;
+    const y = Math.max(0, Math.min(rect.height, clientY - rect.top));
+    return 1 - y / rect.height;
+  };
+
+  const applyVolume = (value: number) => {
+    const element = videoRef.current;
+    if (!element) return;
+    const level = Math.max(0, Math.min(1, value));
+    element.volume = level;
+    // Zero is silence, and the button has to say so; any level above it is a picture that can be heard.
+    element.muted = level === 0;
+    setVolume(level);
     setMuted(element.muted);
   };
 
@@ -128,8 +180,15 @@ export function VideoStage({ player, style }: Props) {
     const frame = frameRef.current;
     const doc = (globalThis as { document?: Document }).document;
     try {
-      if (doc?.fullscreenElement) void doc.exitFullscreen?.();
-      else void frame?.requestFullscreen?.();
+      if (doc?.fullscreenElement) {
+        void doc.exitFullscreen?.();
+        return;
+      }
+      // A refused request is not silent: the promise rejects with the reason, and a fullscreen button that does
+      // nothing is otherwise indistinguishable from a broken one.
+      void frame?.requestFullscreen?.().catch((e: unknown) => {
+        console.log('[player] fullscreen refused: ' + (e instanceof Error ? e.message : String(e)));
+      });
     } catch {
       // A browser that refuses fullscreen is still a working player.
     }
@@ -295,6 +354,99 @@ export function VideoStage({ player, style }: Props) {
       : null,
   );
 
+  // The mute button and its slider, which comes out above it on hover.
+  //
+  // A wrapper with `position: relative` rather than a hover on the button itself, because the slider sits *outside*
+  // the button's box: hovering it would otherwise close the slider the moment the pointer moved towards it.
+  const volumeControl = createElement(
+    'div',
+    {
+      onMouseEnter: () => setVolumeOpen(true),
+      onMouseLeave: () => {
+        setVolumeOpen(false);
+        slidingVolume.current = false;
+      },
+      style: { position: 'relative', display: 'flex', alignItems: 'center' },
+    },
+    volumeOpen
+      ? createElement(
+          'div',
+          {
+            ref: volumeTrackRef,
+            // Click sets it, and holding still sets it continuously — the same gesture a range input gives.
+            onMouseDown: (event: MouseEvent) => {
+              slidingVolume.current = true;
+              const level = volumeAt(event.clientY);
+              if (level != null) applyVolume(level);
+            },
+            onMouseMove: (event: MouseEvent) => {
+              if (!slidingVolume.current) return;
+              const level = volumeAt(event.clientY);
+              if (level != null) applyVolume(level);
+            },
+            onMouseUp: () => {
+              slidingVolume.current = false;
+            },
+            style: {
+              position: 'absolute',
+              bottom: 30,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              width: 28,
+              height: 92,
+              padding: 8,
+              boxSizing: 'border-box',
+              borderRadius: 10,
+              background: 'rgba(0,0,0,0.88)',
+              border: '1px solid ' + vt.hairline,
+              display: 'flex',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              // Above the video, which is earlier in the same stacking context.
+              zIndex: 3,
+            },
+          },
+          createElement(
+            'div',
+            {
+              style: {
+                position: 'relative',
+                width: 4,
+                height: '100%',
+                borderRadius: 2,
+                background: vt.hairline,
+                pointerEvents: 'none',
+              },
+            },
+            createElement('div', {
+              style: {
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: volume * 100 + '%',
+                borderRadius: 2,
+                background: muted ? vt.muted : vt.accent,
+              },
+            }),
+            createElement('div', {
+              style: {
+                position: 'absolute',
+                left: '50%',
+                bottom: 'calc(' + volume * 100 + '% - 4px)',
+                transform: 'translateX(-50%)',
+                width: 9,
+                height: 9,
+                borderRadius: '50%',
+                background: muted ? vt.muted : vt.accent,
+              },
+            }),
+          ),
+        )
+      : null,
+    control(muted || volume === 0 ? '🔇' : '🔊', toggleMute, muted ? 'Unmute' : 'Mute'),
+  );
+
   const bar = createElement(
     'div',
     {
@@ -306,6 +458,8 @@ export function VideoStage({ player, style }: Props) {
         background: vt.surface,
         borderTop: '1px solid ' + vt.hairline,
         overflow: 'visible',
+        // In fullscreen the picture takes the extra height; the bar keeps its own.
+        flexShrink: 0,
       },
     },
     control(playing ? '❙❙' : '▶', togglePlay, playing ? 'Pause' : 'Play', true),
@@ -324,13 +478,25 @@ export function VideoStage({ player, style }: Props) {
       },
       clock(position) + ' / ' + clock(duration),
     ),
-    control(muted ? '🔇' : '🔊', toggleMute, muted ? 'Unmute' : 'Mute'),
+    volumeControl,
     control('⛶', toggleFullscreen, 'Fullscreen'),
   );
 
   return createElement(
     'div',
-    { ref: frameRef, style: { width: '100%', background: '#000', position: 'relative' } },
+    {
+      ref: frameRef,
+      style: {
+        width: '100%',
+        background: '#000',
+        position: 'relative',
+        // In fullscreen the frame becomes the screen, so it has to lay its two children out itself: the picture takes
+        // what is left above the bar, and the bar keeps its own height.
+        ...(isFullscreen
+          ? { height: '100%', display: 'flex', flexDirection: 'column' as const }
+          : null),
+      },
+    },
     createElement('video', {
       ref: bindVideo,
       // No `controls`: the bar below *is* the control surface, and Chrome's own timeline cannot carry a hover preview.
@@ -340,8 +506,15 @@ export function VideoStage({ player, style }: Props) {
       onClick: togglePlay,
       style: {
         width: typeof style?.width === 'string' ? style.width : '100%',
-        aspectRatio: '16 / 9',
-        maxHeight: '62vh',
+        // The 16:9 box and the height cap are for a page that has other things on it. Fullscreen is the one place with
+        // nothing below the picture, so the cap comes off and the picture fills: `object-fit: contain` still keeps a
+        // non-16:9 stream undistorted inside it.
+        aspectRatio: isFullscreen ? 'auto' : '16 / 9',
+        maxHeight: isFullscreen ? '100%' : '62vh',
+        // No height in fullscreen: `flex: 1 1 auto` with an explicit `height: 100%` would ask for the whole frame and
+        // push the bar off the bottom. The flex line is what fills the space above the bar.
+        minHeight: 0,
+        flex: isFullscreen ? '1 1 auto' : undefined,
         display: 'block',
         backgroundColor: '#000',
         objectFit: 'contain',

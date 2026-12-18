@@ -540,3 +540,82 @@ and the deep link — can be proven before the store release.
 
 That way the riskiest work — the player wiring — is written while there is time to test it, and nothing
 reaches a reviewer or a user until it has been seen working.
+
+---
+
+## 13. Saved parties on the movies screen, and why play/pause misfires
+
+Two changes, one model change and one bug list. The model change supersedes §4.1's two-hour cap.
+
+### 13.1 A party becomes a saved name, not a session
+
+The room is still ephemeral — it exists while heartbeats arrive and is gone 18 s after the last one. What
+changes is what the *device* keeps: the code (which is the invitation), what was being watched, and the
+card to draw. Rejoining is then a tap on the shelf, not a code typed from a message.
+
+| | Before (§4.1) | Now |
+| --- | --- | --- |
+| What survives | nothing, once everyone leaves | a saved entry: code, intent, card |
+| Expiry | `createdAt + 2 h`, fixed at creation | **a week without being used**, `lastUsedAt + 7 days` |
+| Rejoining | paste the code again | tap the card; the room is reopened from the saved secret |
+| Deleting | impossible while someone was in it | anyone who has joined may delete it |
+
+Three consequences worth stating, because they are the difference between a plan and a wish:
+
+- **Reopening needs no server.** The saved code names the topic; opening it starts publishing again, and
+  anyone else with the same saved party rejoins the same room. The "room" that died from silence is
+  re-created by the first person to tap it.
+- **A saved party is per device.** A second person's shelf only shows parties they have joined, because
+  there is no directory to ask. That is the same trade as §3's "invites are messages, not accounts".
+- **Deleting is two acts, and they can disagree.** Remove it locally, and publish `bye` so the copies
+  that are listening go too. Someone who was offline at the moment keeps their card until their own week
+  runs out. Nothing can reach them without a server, and inventing one for this alone is not worth it.
+
+The storage mirrors watch progress exactly (`registry.ts`): `localStorage` on web, a JSON file on native,
+newest first, expired entries pruned on every read. The shelf is the same `PosterCard` the home screen
+already draws, with the intent's title, subtitle and poster, a small "N here" and a Join action; deleting
+is a long press or a small ×, and it ends with a confirmation because it is the only destructive action
+in the app that touches someone else's evening.
+
+### 13.2 Pause and play misfire for three separate reasons
+
+Reported: web and phone on different networks, random failures, and "when one presses play after pause it
+does not start for the other". That is not one bug.
+
+**1. The pause latch outlived the pause.** A play may not start until the room's logical clock has moved
+past the last pause (`pauseClock`). The latch was only cleared *after* an early return, so a device whose
+intent differed — or that was not ready yet — kept it, and then refused every later play: the drift loop
+kept seeking towards a running room while the picture never started. *Fixed in the working tree at the
+time of writing: set or clear the latch first, before anything that can return.*
+
+**2. A seek issued in the same tick as `play()` aborted it.** Resuming used to seek to the room's
+position and then call play. In the browser, setting `currentTime` starts a seek and a `play()` issued
+into it is sometimes dropped, leaving a frozen picture in a running room. The order is now **play first,
+correct second** — the drift loop closes a sub-second gap anyway, and a second of being slightly off is
+invisible next to a film that will not start. *Also in the working tree.*
+
+**3. The browser refused the play, and nothing said so.** This is the half no one has fixed, and it is
+exactly "the web does not start when the phone presses play":
+
+```
+node_modules/expo-video/src/VideoPlayer.web.tsx:312
+    play(): void {
+      ...
+      video.play();        // ← the returned promise is discarded
+    }
+```
+
+Browsers block `play()` with sound unless the page has had a user gesture (autoplay policy). `expo-video`
+throws the rejection away, so a party-initiated play on a tab that has been idle simply does nothing — no
+error, no event, no clue. Two honest fixes, and they can coexist:
+
+- **Ask for the tap.** After a party-initiated play, check `player.playing` ~500 ms later; if it is still
+  false while the room says playing, raise a *"Tap to play with sound"* affordance over the video. Its
+  press calls `play()` inside the gesture, where the browser allows it. This is the only version that
+  keeps sound without surprising anyone.
+- **Take the mute.** Muted playback is always allowed, so a party play on web may start muted and unmute
+  on the next interaction. Smoother, but a silent film that starts by itself is its own kind of broken.
+
+Either way the *room* keeps running while the tab waits for its tap: the drift loop will seek it into
+place once it finally plays, and it should show "waiting for a tap" rather than "in sync", because that
+is the truth.

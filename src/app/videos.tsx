@@ -113,6 +113,13 @@ const RAIL_CARD_WIDTH = 132;
 
 /** How long the credits run before the next episode starts by itself, unless the ✕ is pressed. */
 const NEXT_EPISODE_COUNTDOWN_SEC = 5;
+/**
+ * Without credits data there is no window to hook, so the last minute of the file stands in for one.
+ *
+ * The box appears there and waits — it is never clicked for anyone. One minute is enough to notice it and
+ * not so long that it sits over the picture for a tenth of a short episode.
+ */
+const NO_CREDITS_NEXT_SEC = 60;
 
 function epLabel(season: number | null, episode: number | null): string {
   if (season != null && episode != null) return 'S' + season + ' E' + episode;
@@ -207,6 +214,13 @@ export default function VideosScreen() {
   const [flagsFor, setFlagsFor] = useState<{ uri: string; intro: boolean; outro: boolean } | null>(null);
   /** Seconds left before the next episode starts by itself, or null when nothing is counting. */
   const [nextIn, setNextIn] = useState<number | null>(null);
+  /**
+   * The last-minute fallback box, stamped with the episode it belongs to.
+   *
+   * Separate from `nextIn` because it is not a countdown: it offers the button and nothing else, so it must
+   * not be armed, cancelled or advanced by the credits logic.
+   */
+  const [endSoon, setEndSoon] = useState<{ uri: string; on: boolean } | null>(null);
   const [playingNow, setPlayingNow] = useState(false);
 
 
@@ -237,6 +251,8 @@ export default function VideosScreen() {
   const [watched, setWatched] = useState<WatchEntry[]>([]);
   // A position to seek to once the player is ready, and an episode key to start once the item loads.
   const pendingSeek = useRef<number | null>(null);
+  /** The episode that has already been advanced from, so the two end-of-file signals cannot both fire. */
+  const advancedFor = useRef('');
   const pendingPlayKey = useRef('');
   const [deckLoading, setDeckLoading] = useState(true);
   // The directory sheet, opened from the trailing segment of the search bar.
@@ -255,6 +271,8 @@ export default function VideosScreen() {
   const segments = segmentsFor && segmentsFor.uri === episodeUri ? segmentsFor.data : null;
   const inIntro = !!flagsFor && flagsFor.uri === episodeUri && flagsFor.intro;
   const inOutro = !!flagsFor && flagsFor.uri === episodeUri && flagsFor.outro;
+  /** The fallback: near the end, with no credits data to know better. */
+  const nearEnd = !!endSoon && endSoon.uri === episodeUri && endSoon.on;
   const hasNext = !!playlist && playlist.index + 1 < playlist.tracks.length;
   // Under the video everything lives on one line, so the row sheds its least important item rather than wrapping: the
   // "Next: …" look-ahead is the only thing there that is not a control, and on a narrow phone it goes.
@@ -526,6 +544,25 @@ export default function VideosScreen() {
         setNextIn(autoplay && hasNext ? NEXT_EPISODE_COUNTDOWN_SEC : null);
       }
     }
+    // Where the end is: the track's own duration, or whatever the player reports for this stream.
+    const total = nowPlaying?.duration ?? player.duration ?? 0;
+    const remaining = total > 0 ? total - currentTime : Infinity;
+
+    // No credits window to hook means the last minute stands in for one: the box appears there and waits to
+    // be pressed. With credits data the countdown above owns this decision and nothing here runs.
+    if (hasNext) {
+      const soon = !segments?.outro && remaining <= NO_CREDITS_NEXT_SEC && remaining > 0.5;
+      if (endSoon?.uri !== episodeUri || endSoon.on !== soon) setEndSoon({ uri: episodeUri, on: soon });
+    } else if (endSoon) {
+      setEndSoon(null);
+    }
+
+    // An end that never arrives as an event. Some streams stop a fraction of a second before the duration and
+    // never raise `playToEnd`; the platform's own event is not available on every loader, and the position is
+    // the one signal all three platforms share. `advanceEpisode()` refuses a second call for this episode, so
+    // this can run alongside the event listener.
+    if (autoplay && hasNext && total > 0 && currentTime >= total - 0.4) advanceEpisode();
+
     const track = nowPlaying;
     // Without an item there is nothing to reopen later, so a position recorded here could never be resumed.
     if (!track || currentTime < 5 || !item?.id) return;
@@ -776,15 +813,20 @@ export default function VideosScreen() {
    * work in fullscreen — that is the whole point of offering it there.
    */
   function advanceEpisode(): boolean {
+    // Both the platform's end event and the position watcher below notice the end, and either may arrive
+    // first. Without this an episode could be skipped as easily as advanced.
+    if (advancedFor.current === episodeUri) return false;
     if (!playlist || playlist.index + 1 >= playlist.tracks.length) return false;
     const index = playlist.index + 1;
     const next = playlist.tracks[index];
     setPlaylist({ tracks: playlist.tracks, index });
     // The next row may be an embed page rather than a media file; that has to go through play().
     if (next.needsStream || !isDirectMediaUrl(next.uri)) {
+      advancedFor.current = episodeUri;
       void play(playlist.tracks, index);
       return true;
     }
+    advancedFor.current = episodeUri;
     setWantPlay(true);
     try {
       player.replace(next.uri, true);
@@ -1504,7 +1546,7 @@ export default function VideosScreen() {
           <Text style={{ color: vt.accentInk, fontWeight: '800', fontSize: 11 }}>Skip intro</Text>
         </Pressable>
       )}
-      {inOutro && hasNext && (
+      {(inOutro || nearEnd) && hasNext && (
         /* One box, two targets: the label takes the whole of it and starts the next episode, and the ✕ sits inside the
            same box so cancelling is where the thing that is about to happen appears. */
         <View style={[styles.nextBox, { backgroundColor: vt.surfaceAlt, borderColor: vt.hairline }]}>

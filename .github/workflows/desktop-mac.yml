@@ -52,9 +52,18 @@ jobs:
           mkdir -p desktop/web
           cp -R dist/. desktop/web/
 
-      - name: Package the macOS app
+      - name: Package the macOS app (macOS 13+)
         working-directory: desktop
         run: npm run package:mac
+
+      - name: Package the macOS 11 Big Sur app (Electron 37)
+        working-directory: desktop
+        run: npm run package:mac
+        env:
+          # Electron 37 is the last release that runs on macOS 11; Electron 38+ requires macOS 12,
+          # and Electron 44+ requires macOS 13.
+          ELECTRON_VERSION: '37.10.3'
+          PACKAGED_DIR: 'packaged-macos11'
 
       - name: Install rcodesign (ad-hoc macOS signing on Linux)
         run: |
@@ -73,12 +82,18 @@ jobs:
           set -euo pipefail
           mkdir -p desktop/release
           version=$(node -p "require('./desktop/package.json').version")
-          for arch in arm64 x64; do
-            app="desktop/packaged/Book Reader-darwin-$arch/Book Reader.app"
-            test -d "$app"
-            rcodesign sign "$app"
-            (cd "desktop/packaged/Book Reader-darwin-$arch" && zip -qry -y "../../release/BookReader-${version}-${arch}.zip" "Book Reader.app")
-          done
+          sign_and_zip() {
+            source_dir="$1"
+            suffix="$2"
+            for arch in arm64 x64; do
+              app="desktop/${source_dir}/Book Reader-darwin-$arch/Book Reader.app"
+              test -d "$app"
+              rcodesign sign "$app"
+              (cd "desktop/${source_dir}/Book Reader-darwin-$arch" && zip -qry -y "../../release/BookReader-${version}${suffix}-${arch}.zip" "Book Reader.app")
+            done
+          }
+          sign_and_zip packaged ""
+          sign_and_zip packaged-macos11 "-macos11"
           ls -lh desktop/release
 
       - name: Upload the macOS zips as workflow artifacts
@@ -97,12 +112,17 @@ jobs:
           body: |
             Download the `.zip` for your Mac from the assets below:
 
-            - **Apple Silicon (M1/M2/M3/M4):** `BookReader-1.0.0-arm64.zip`
-            - **Intel:** `BookReader-1.0.0-x64.zip`
+            - **macOS 13 or later, Apple Silicon:** `BookReader-1.0.0-arm64.zip`
+            - **macOS 13 or later, Intel:** `BookReader-1.0.0-x64.zip`
+            - **macOS 11 Big Sur / macOS 12 Monterey, Apple Silicon:** `BookReader-1.0.0-macos11-arm64.zip`
+            - **macOS 11 Big Sur / macOS 12 Monterey, Intel:** `BookReader-1.0.0-macos11-x64.zip`
 
             Unzip the download, drag **Book Reader** into **Applications**, and launch it from there.
 
-            This build is ad-hoc signed (no Apple Developer certificate in the repository). On first launch
+            The `-macos11` builds use Electron 37, the last Electron that runs on macOS 11 (Electron 45
+            requires macOS 13).
+
+            These builds are ad-hoc signed (no Apple Developer certificate in the repository). On first launch
             macOS may still block it:
 
             1. Right-click **Book Reader.app** → **Open** → **Open**.

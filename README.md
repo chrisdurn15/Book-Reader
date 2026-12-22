@@ -8,8 +8,9 @@ Download **Book Reader** for macOS from the rolling release:
 
 **https://github.com/chrisdurn15/Book-Reader/releases/tag/desktop-latest**
 
-- Apple Silicon: `BookReader-1.0.0-arm64.zip`
-- Intel: `BookReader-1.0.0-x64.zip`
+- macOS 13+: `BookReader-1.0.0-arm64.zip` (Apple Silicon) or `BookReader-1.0.0-x64.zip` (Intel)
+- macOS 11 Big Sur / 12 Monterey: `BookReader-1.0.0-macos11-arm64.zip` or `BookReader-1.0.0-macos11-x64.zip`
+  (Electron 37, the last Electron that runs on macOS 11)
 
 Unzip the download, drag **Book Reader** into **Applications**, and launch it. The build is ad-hoc signed without
 an Apple Developer certificate, so the first launch may need right-click → **Open** (or

@@ -50,6 +50,7 @@ example
 /desktop/web/
 /desktop/release/
 /desktop/packaged/
+/desktop/packaged-macos11/
 /desktop/proxy.cjs
 /desktop/icon.icns
 

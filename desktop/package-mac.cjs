@@ -7,11 +7,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { packager } = require('@electron/packager');
 
-const electronVersion = require('electron/package.json').version;
+// `ELECTRON_VERSION` and `PACKAGED_DIR` let the workflow build a second, legacy variant without touching
+// the default modern build. Electron 37 is the last version that runs on macOS 11 (Big Sur); Electron 45
+// requires macOS 13 or later.
+const electronVersion = process.env.ELECTRON_VERSION || require('electron/package.json').version;
+const out = path.join(__dirname, process.env.PACKAGED_DIR || 'packaged');
 
 async function main() {
   const icon = path.join(__dirname, 'icon.icns');
-  const out = path.join(__dirname, 'packaged');
   for (const arch of ['arm64', 'x64']) {
     const appPaths = await packager({
       dir: __dirname,
@@ -29,6 +32,7 @@ async function main() {
       ignore: [
         /^\/node_modules($|\/)/,
         /^\/packaged($|\/)/,
+        /^\/packaged-macos11($|\/)/,
         /^\/release($|\/)/,
         /^\/web\/?\.map$/,
         /^\/icon\.icns$/,
@@ -39,7 +43,7 @@ async function main() {
         /^\/README\.md$/,
       ],
     });
-    console.log('[desktop] packaged ' + arch + ': ' + appPaths.join(', '));
+    console.log('[desktop] packaged ' + arch + ' (electron ' + electronVersion + '): ' + appPaths.join(', '));
   }
 }
 

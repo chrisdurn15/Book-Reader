@@ -14,14 +14,21 @@ Download the file for your Mac:
 
 | Mac | File |
 | --- | --- |
-| Apple Silicon (M1, M2, M3, M4) | `BookReader-1.0.0-arm64.zip` |
-| Intel | `BookReader-1.0.0-x64.zip` |
+| macOS 13+, Apple Silicon (M1, M2, M3, M4) | `BookReader-1.0.0-arm64.zip` |
+| macOS 13+, Intel | `BookReader-1.0.0-x64.zip` |
+| macOS 11 Big Sur / 12 Monterey, Apple Silicon | `BookReader-1.0.0-macos11-arm64.zip` |
+| macOS 11 Big Sur / 12 Monterey, Intel | `BookReader-1.0.0-macos11-x64.zip` |
+
+**macOS 11.0.1 (Big Sur): use a `-macos11` zip.** Electron 38 and newer require macOS 12, and Electron 44+
+requires macOS 13, so the regular build uses Electron 45 (macOS 13+) while the `-macos11` builds use Electron
+37.10.3 — the last Electron release that supports macOS 11. Electron 37 is end-of-life, so it no longer gets
+security patches; it is offered only for machines that cannot run a newer Electron.
 
 Unzip the download, drag **Book Reader** into **Applications**, and launch it from there.
 
-The zip is built on the Linux runner with `@electron/packager` rather than on a GitHub-hosted macOS runner:
+The zips are built on the Linux runner with `@electron/packager` rather than on a GitHub-hosted macOS runner:
 in late 2026 macOS runners have been sitting queued until GitHub cancels them after ~15 minutes without
-assigning a machine. The `.app` is ad-hoc signed on Linux with `rcodesign` before zipping, so it launches on
+assigning a machine. Each `.app` is ad-hoc signed on Linux with `rcodesign` before zipping, so it launches on
 both Apple Silicon and Intel Macs.
 
 You can also run the workflow by hand from **GitHub → Actions → Desktop macOS build → Run workflow**. A
@@ -65,5 +72,12 @@ rm -rf web && mkdir web && cp -R ../dist/. web/
 npm run package:mac
 ```
 
-That produces unsigned `.app` bundles in `desktop/packaged/`. On a Mac with a Developer ID certificate,
-`npm run dist:mac` still builds `.dmg`/`.zip` installers into `desktop/release/` via electron-builder.
+That produces unsigned `.app` bundles in `desktop/packaged/` using the Electron in `package.json`. To create the
+macOS 11 Big Sur variant locally:
+
+```bash
+ELECTRON_VERSION=37.10.3 PACKAGED_DIR=packaged-macos11 npm run package:mac
+```
+
+On a Mac with a Developer ID certificate, `npm run dist:mac` still builds `.dmg`/`.zip` installers into
+`desktop/release/` via electron-builder.

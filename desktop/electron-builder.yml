@@ -1,0 +1,30 @@
+appId: com.chrisdurnien.bookreader.desktop
+productName: Book Reader
+directories:
+  output: release
+files:
+  - main.cjs
+  - proxy.cjs
+  - web/**/*
+asar: true
+npmRebuild: false
+artifactName: BookReader-${version}-${arch}.${ext}
+mac:
+  category: public.app-category.entertainment
+  icon: ../assets/images/icon.png
+  # No Apple Developer certificate is configured for this repo, so sign nothing. The release notes tell
+  # the user how to approve the unsigned app on first launch.
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+dmg:
+  title: Book Reader ${version}

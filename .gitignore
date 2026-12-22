@@ -46,10 +46,12 @@ example
 .vs/
 .DS_Store
 
-# Desktop shell build outputs (the web export and the bundled stream proxy are made by CI)
+# Desktop shell build outputs (the web export, icon and bundled stream proxy are made by CI)
 /desktop/web/
 /desktop/release/
+/desktop/packaged/
 /desktop/proxy.cjs
+/desktop/icon.icns
 
 # Scratch that must never ship
 _commit_msg.txt

@@ -8,12 +8,13 @@ Download **Book Reader** for macOS from the rolling release:
 
 **https://github.com/chrisdurn15/Book-Reader/releases/tag/desktop-latest**
 
-- Apple Silicon: `BookReader-1.0.0-arm64.dmg`
-- Intel: `BookReader-1.0.0-x64.dmg`
+- Apple Silicon: `BookReader-1.0.0-arm64.zip`
+- Intel: `BookReader-1.0.0-x64.zip`
 
-Open the `.dmg`, drag **Book Reader** into **Applications**, and launch it. The build is unsigned, so the first
-launch may need right-click → **Open** (or **System Settings → Privacy & Security → Open Anyway**). See
-[`desktop/README.md`](desktop/README.md) for the full download, first-launch, and local-build notes.
+Unzip the download, drag **Book Reader** into **Applications**, and launch it. The build is ad-hoc signed without
+an Apple Developer certificate, so the first launch may need right-click → **Open** (or
+**System Settings → Privacy & Security → Open Anyway**). See [`desktop/README.md`](desktop/README.md) for the
+full download, first-launch, and local-build notes.
 
 The app is built and published automatically by `.github/workflows/desktop-mac.yml` when `main` is pushed.
 

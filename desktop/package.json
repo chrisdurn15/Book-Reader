@@ -8,11 +8,15 @@
   "scripts": {
     "start": "electron .",
     "build:proxy": "esbuild ../tools/web-proxy/server.ts --bundle --platform=node --format=cjs --target=node20 --outfile=proxy.cjs",
+    "build:icon": "node make-icon.cjs",
+    "package:mac": "node package-mac.cjs",
     "dist:mac": "electron-builder --mac --publish never"
   },
   "devDependencies": {
+    "@electron/packager": "^20.3.1",
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "png2icons": "^2.0.1"
   }
 }

@@ -10,7 +10,10 @@ permissions:
 
 jobs:
   build-macos:
-    runs-on: macos-latest
+    # Pinned rather than macos-latest: in late 2026 the macos-latest pool has been queuing jobs until
+    # GitHub cancels them after ~15 minutes without assigning a runner. A fixed image label is the
+    # documented free workaround to try.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 

@@ -83,7 +83,7 @@ type Track = {
 const DIRECTORIES: { key: VideoSource; label: string; hint: string }[] = [
   { key: 'tmdb', label: 'TMDB', hint: 'Films and shows, with posters and every episode' },
   { key: 'live', label: 'Live channels', hint: 'Free live TV, browsed rather than searched' },
-  { key: 'archive', label: 'Internet Archive', hint: 'Public-domain films and old television' },
+  { key: 'archive', label: 'Internet Archive', hint: 'Public-domain films, old television and community uploads' },
   { key: 'commons', label: 'Wikimedia Commons', hint: 'Freely licensed video' },
 ];
 
@@ -1009,18 +1009,19 @@ export default function VideosScreen() {
   /**
    * Typing: results start arriving before the search key is pressed.
    *
-   * Debounced, because one request per keystroke is what makes as-you-type slower than a button — and
-   * only for the TMDB mirror, which answers one cheap request. Archive and Commons search several things
-   * per query and stay on submit. `searchId` drops the answer of any search that a later keystroke
-   * superseded, so an overtaken response can never overwrite the newer one.
+   * Debounced, because one request per keystroke is what makes as-you-type slower than a button. TMDB
+   * answers one cheap request; the Archive runs a few tiers, so it gets a longer pause and needs three
+   * characters. Commons stays on submit. `searchId` drops the answer of any search that a later
+   * keystroke superseded, so an overtaken response can never overwrite the newer one.
    */
   function typeQuery(text: string) {
     setQuery(text);
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = null;
-    if (tab !== 'search' || source !== 'tmdb') return;
+    if (tab !== 'search' || (source !== 'tmdb' && source !== 'archive')) return;
     const next = text.trim();
-    if (next.length < 2) {
+    const minLength = source === 'tmdb' ? 2 : 3;
+    if (next.length < minLength) {
       if (results.length > 0) {
         setResults([]);
         setTotal(0);
@@ -1031,16 +1032,21 @@ export default function VideosScreen() {
     debounceRef.current = setTimeout(() => {
       debounceRef.current = null;
       void runSearch(text);
-    }, 250);
+    }, source === 'tmdb' ? 250 : 500);
   }
 
 
   function selectSource(next: VideoSource) {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
     setSource(next);
     if (tab !== 'search') return;
-    // Live is browsed, not looked up, so picking it with an empty box lists channels; every other source
-    // stays a decision, and an empty box clears the list rather than pulling a catalogue nobody asked for.
-    if (next === 'live') {
+    // Live and the Archive are browsed, not only looked up: picking them with an empty box lists what
+    // they have (channels / the Archive's most-watched films and community uploads). The other sources
+    // with an empty box stay a decision rather than pulling a catalogue nobody asked for.
+    if (next === 'live' || next === 'archive') {
       setResults([]);
       setTotal(0);
       setError('');
@@ -2201,12 +2207,25 @@ export default function VideosScreen() {
                 it.year,
                 it.publicDomain ? 'Public domain' : '',
                 // A show lists episodes; a film is one thing. Rows without a season number are files, and
-                // calling those episodes would be wrong the other way round.
+                // calling those episodes would be wrong the other way round. When the catalogue supplied
+                // the show's own counts (an Archive item borrowing TMDB's show data), those are the counts
+                // a person means by the show's season and episode totals.
                 single
                   ? formatDuration(single.seconds)
-                  : it.episodes.length +
-                    ' ' +
-                    (it.episodes.some((e) => e.season != null || e.episode != null) ? 'episodes' : 'videos'),
+                  : it.seasonCount != null || it.episodeCount != null
+                    ? [
+                        it.seasonCount != null
+                          ? it.seasonCount + (it.seasonCount === 1 ? ' season' : ' seasons')
+                          : '',
+                        it.episodeCount != null
+                          ? it.episodeCount + (it.episodeCount === 1 ? ' episode' : ' episodes')
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : it.episodes.length +
+                      ' ' +
+                      (it.episodes.some((e) => e.season != null || e.episode != null) ? 'episodes' : 'videos'),
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -2662,7 +2681,7 @@ export default function VideosScreen() {
                     {query.trim()
                       ? 'Nothing found — try different words.'
                       : source === 'archive'
-                        ? 'Search the Internet Archive for films and shows.'
+                        ? 'Search the Internet Archive for films, shows and community uploads.'
                         : 'Search for a film or show.'}
                   </Text>
                 ) : undefined

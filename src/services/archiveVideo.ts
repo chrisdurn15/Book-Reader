@@ -2,7 +2,7 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import { getRandomUserAgent } from '../constants/network';
 import { titleMatches } from './videoSearch/streamTarget';
-import { searchTmdbTitles, tmdbEpisodes, tmdbItem } from './videoSearch/tmdb';
+import { searchTmdbTitles, tmdbEpisodes, tmdbItem, type TmdbEpisode, type TmdbTitle } from './videoSearch/tmdb';
 import { findLiveChannel, liveItem, searchLive } from './videoSearch/live';
 import { loadCommonsItem, searchCommons } from './videoSearch/commonswiki';
 
@@ -62,6 +62,10 @@ export type VideoItem = {
   episodes: Episode[];
   // The poster the listing showed, so the item screen can carry the same picture.
   thumb?: string;
+  // Catalogue metadata reused for an Archive item when a confident TMDB match exists. The playable
+  // rows stay the Archive's own files; these only supply the show's counts and title cards.
+  seasonCount?: number;
+  episodeCount?: number;
 };
 
 export type SavedVideo = {
@@ -91,6 +95,11 @@ const MOVIE_COLLECTIONS = [
   'prelinger',
 ];
 const TV_COLLECTIONS = ['classic_tv', 'television'];
+// The Archive's community uploads: `opensource_movies` is the "Community Video" collection, and
+// `community` is its parent uploads collection. They are where ordinary titles and old television
+// actually live (measured: 2.7 M and 4.9 M items), so they are searched alongside the curated film and
+// television collections, with the broad `mediatype:movies` query still backing them up.
+const COMMUNITY_COLLECTIONS = ['opensource_movies', 'community'];
 
 const PAGE_SIZE = 30;
 
@@ -205,11 +214,12 @@ export async function searchVideos(
   // One search for films and shows together: the archive says which each item is through its
   // collection, so `kind` no longer narrows the query. It stays in the signature because the screen
   // still has to tell the player what it opened.
-  const cols = [...MOVIE_COLLECTIONS, ...TV_COLLECTIONS].join(' OR ');
+  const cols = [...MOVIE_COLLECTIONS, ...TV_COLLECTIONS, ...COMMUNITY_COLLECTIONS].join(' OR ');
   const tvCols = new Set(TV_COLLECTIONS.map((c) => c.toLowerCase()));
-  // The curated collections first, because their metadata is complete. Then the whole of `mediatype:movies`,
-  // which is where the community's own uploads live — restricting to the curated lists is why a search for
-  // an ordinary title found almost nothing.
+  // The curated collections and the community uploads are searched together: the community is where
+  // ordinary films, shows and old television actually live, and `mediatype:movies` remains the backing
+  // set that catches everything else. One query per tier, in order, so a tier that fails to answer
+  // cannot take the whole search down with it.
   const curated = `mediatype:movies AND collection:(${cols}) AND -access-restricted-item:true`;
   const broad = 'mediatype:movies AND -access-restricted-item:true';
   const run = async (q: string) => {
@@ -251,36 +261,61 @@ export async function searchVideos(
     };
   };
   const info = () => 'Searched for "' + terms + '" (typed: "' + query.trim() + '"): ' + asked.join(', ');
+  // A tier that fails must not blank the whole section: the next tier is tried instead, and the first
+  // error is only raised when every tier failed. That is the difference between "nothing matched" and
+  // "the Archive did not answer".
+  let answered = false;
+  let firstError: unknown = null;
+  const tryRun = async (q: string) => {
+    try {
+      const r = await run(q);
+      answered = true;
+      return r;
+    } catch (e) {
+      if (firstError == null) firstError = e;
+      console.log('[videos] archive tier failed', e);
+      return { total: 0, results: [] as VideoResult[] };
+    }
+  };
   if (!terms) {
-    const r = await run(broad);
+    const r = await tryRun(broad);
+    if (!answered) throw firstError ?? new Error('The Internet Archive did not answer.');
     return { ...r, info: info(), mode: 'title' };
   }
   if (page > 1) {
-    const r = await run(mode === 'text' ? `(${terms}) AND ${broad}` : `title:(${terms}) AND ${broad}`);
+    const r = await tryRun(mode === 'text' ? `(${terms}) AND ${broad}` : `title:(${terms}) AND ${broad}`);
+    if (!answered) throw firstError ?? new Error('The Internet Archive did not answer.');
     return { ...r, info: info(), mode };
   }
-  // Curated title matches are the most precise; then title matches anywhere; then all text anywhere.
-  const byCurated = await run(`title:(${terms}) AND ${curated}`);
+  const merge = (lists: VideoResult[][]): VideoResult[] => {
+    const seen = new Set<string>();
+    const out: VideoResult[] = [];
+    for (const list of lists) {
+      for (const r of list) {
+        if (seen.has(r.id)) continue;
+        seen.add(r.id);
+        out.push(r);
+      }
+    }
+    return out;
+  };
+  // Curated/community title matches are the most precise; then title matches anywhere; then all text
+  // anywhere. One tier at a time: running the curated and community queries in parallel doubled the
+  // Archive's load and let a single refusal blank the section.
+  const byCurated = await tryRun(`title:(${terms}) AND ${curated}`);
   if (byCurated.total >= 5) return { ...byCurated, info: info(), mode: 'title' };
-  const byTitle = await run(`title:(${terms}) AND ${broad}`);
+  const byTitle = await tryRun(`title:(${terms}) AND ${broad}`);
   if (byTitle.total >= 5) {
-    const seen = new Set(byCurated.results.map((r) => r.id));
-    return {
-      total: Math.max(byCurated.total + byTitle.total - byCurated.results.filter((r) => r.id).length, byTitle.total),
-      results: byCurated.results.concat(byTitle.results.filter((r) => !seen.has(r.id))),
-      info: info(),
-      mode: 'title',
-    };
+    const results = merge([byCurated.results, byTitle.results]);
+    return { total: Math.max(results.length, byTitle.total), results, info: info(), mode: 'title' };
   }
-  const byText = await run(`(${terms}) AND ${broad}`);
-  const seen = new Set([...byCurated.results, ...byTitle.results].map((r) => r.id));
-  const results = [...byCurated.results, ...byTitle.results.filter((r) => !seen.has(r.id))];
-  const merged = new Set(results.map((r) => r.id));
-  const all = results.concat(byText.results.filter((r) => !merged.has(r.id)));
+  const byText = await tryRun(`(${terms}) AND ${broad}`);
+  if (!answered) throw firstError ?? new Error('The Internet Archive did not answer.');
+  const results = merge([byCurated.results, byTitle.results, byText.results]);
   return {
     // The all-text matches include the others, so its count is the real total.
-    total: Math.max(all.length, byText.total),
-    results: all,
+    total: Math.max(results.length, byText.total),
+    results,
     info: info(),
     mode: 'text',
   };
@@ -300,7 +335,11 @@ function parseLength(v: unknown): number | null {
 
 function episodeNumbers(path: string): { season: number | null; episode: number | null } {
   const name = path.split('/').pop() || path;
-  let m = name.match(/s(\d{1,2})[\s._-]*e(\d{1,3})/i) || name.match(/\b(\d{1,2})x(\d{1,3})\b/);
+  let m =
+    name.match(/s(\d{1,2})[\s._-]*e(\d{1,3})/i) ||
+    name.match(/\b(\d{1,2})x(\d{1,3})\b/) ||
+    // "09E01 Back to Earth" — the community uploads' other common naming.
+    name.match(/^(\d{1,2})[\s._-]*e(\d{1,3})\b/i);
   if (m) return { season: Number(m[1]), episode: Number(m[2]) };
   m = path.match(/season[\s._-]*(\d{1,2})/i);
   const ep = name.match(/(?:episode|ep)[\s._-]*(\d{1,3})/i);
@@ -322,6 +361,222 @@ function episodeTitle(path: string, fileTitle: unknown): string {
 
 export function streamUrl(itemId: string, file: string): string {
   return 'https://archive.org/download/' + encodeURIComponent(itemId) + '/' + file.split('/').map(encodeURIComponent).join('/');
+}
+
+// ---------- TMDB metadata for Archive items ----------
+// The Archive has no TMDB ids. A confident title match lets an Archive item borrow the catalogue's show
+// data — its title card, season count, episode count and per-episode cards — while the playable rows stay
+// the Archive's own files. Nothing here changes which URLs play or which search directory returns which
+// results: TMDB search remains TMDB-only, and Archive search remains Archive-only.
+
+function normaliseTitle(value: string): string {
+  return String(value ?? '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/** Titles far too common in the Archive to identify anything on their own. */
+const GENERIC_TITLES = new Set([
+  'movie',
+  'film',
+  'video',
+  'test',
+  'untitled',
+  'clip',
+  'trailer',
+  'sample',
+  'home video',
+  'home movie',
+  'full movie',
+  'feature film',
+  'short film',
+  'documentary',
+  'the end',
+  'the beginning',
+  'part 1',
+  'part 2',
+  'episode 1',
+  'pilot',
+]);
+
+/** What to ask TMDB for when the Archive title is decorated ("Complete TV Series threesixtyp"). */
+function archiveTitleCandidates(title: string, episodes: Episode[]): string[] {
+  const out: string[] = [];
+  const add = (value: string) => {
+    const clean = value.replace(/\s+/g, ' ').trim();
+    if (clean.length >= 2 && !out.includes(clean)) out.push(clean);
+  };
+  const strip = (value: string) =>
+    value
+      .replace(/\s*[\[(][^\])]*[\])]\s*/g, ' ')
+      .replace(/\b(?:complete|full|entire)\s+(?:tv\s+|television\s+)?series\b/gi, ' ')
+      .replace(/\b(?:complete|full|entire|collection|box\s*set|dvd\s*rip|dvdrip|bluray|blu-ray|remastered)\b/gi, ' ')
+      .replace(/\b(?:1080p|720p|480p|x264|h\.?264|hevc)\b/gi, ' ')
+      .replace(/\b(?:season|series)\s*\d{1,2}(?:\s*[-–]\s*\d{1,2})?\b/gi, ' ')
+      .replace(/\bs\d{1,2}\s*[-–]?\s*s?\d{1,2}\b/gi, ' ')
+      .replace(/\b(?:s\d{1,2}[\s._-]*e\d{1,3}|\d{1,2}x\d{1,3})\b.*$/i, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const raw = title.replace(/\s+/g, ' ').trim();
+  add(raw);
+  add(strip(raw));
+  // "Title - Complete ..." / "Title | Season 1": the prefix is the real title in a decorated upload.
+  if (/\b(?:complete|full|entire|season|series|collection|box\s*set|episode|ep)\b/i.test(raw)) {
+    for (const part of raw.split(/\s+[-–—|]\s+/)) {
+      if (part.length < raw.length) add(strip(part));
+    }
+  }
+  // A show's file names often lead with the show title before SxxEyy or an episode number.
+  for (const ep of episodes.slice(0, 3)) {
+    const base = (ep.file.split('/').pop() || ep.file).replace(/\.[a-z0-9]{2,4}$/i, '');
+    const lead = base.split(/\b(?:s\d{1,2}[\s._-]*e\d{1,3}|\d{1,2}x\d{1,3}|episode|ep)\b/i)[0];
+    const cleaned = lead
+      .replace(/[_.]+/g, ' ')
+      .replace(/[\s-]+\d{1,3}[\s-]*$/, ' ')
+      .trim();
+    if (cleaned.length >= 3) add(cleaned);
+  }
+  return out.filter((c) => c.length <= 120).slice(0, 5);
+}
+
+function archiveTitleScore(
+  candidate: string,
+  hit: { title: string; kind: 'movie' | 'show'; year: string },
+  preferredKind: 'movie' | 'show' | undefined,
+  archiveYear: string,
+): number {
+  const a = normaliseTitle(candidate);
+  const b = normaliseTitle(hit.title);
+  if (!a || !b || GENERIC_TITLES.has(a) || GENERIC_TITLES.has(b)) return 0;
+  let score = 0;
+  if (a === b) score = 100;
+  else if (a.length >= 4 && b.length >= 4) {
+    const aPhrase = ' ' + a + ' ';
+    const bPhrase = ' ' + b + ' ';
+    if (aPhrase.includes(bPhrase)) score = 80;
+    else if (bPhrase.includes(aPhrase)) score = 65;
+  }
+  if (score === 0) return 0;
+  if (preferredKind && hit.kind === preferredKind) score += 15;
+  const wantYear = Number(String(archiveYear ?? '').slice(0, 4));
+  const gotYear = Number(String(hit.year ?? '').slice(0, 4));
+  if (wantYear > 1800 && gotYear > 1800) {
+    const delta = Math.abs(wantYear - gotYear);
+    if (delta === 0) score += 8;
+    else if (delta <= 2) score += 4;
+  }
+  return score;
+}
+
+async function findArchiveTmdbMatch(
+  title: string,
+  episodes: Episode[],
+  year: string,
+  preferredKind: 'movie' | 'show' | undefined,
+): Promise<TmdbTitle | null> {
+  let best: { hit: TmdbTitle; score: number } | null = null;
+  for (const candidate of archiveTitleCandidates(title, episodes)) {
+    const hits = await searchTmdbTitles(candidate).catch(() => []);
+    for (const hit of hits) {
+      const score = archiveTitleScore(candidate, hit, preferredKind, year);
+      if (score < 60) continue;
+      if (!best || score > best.score) best = { hit, score };
+    }
+    // An exact title match is as good as this is going to get; stop spending searches on decorations.
+    if (best && best.score >= 100) break;
+  }
+  return best ? best.hit : null;
+}
+
+function episodeTitleKey(value: string): string {
+  return normaliseTitle(
+    String(value ?? '')
+      .replace(/^\s*\d{1,3}\s*[-–—.)]?\s*/, '')
+      .replace(/\b(?:episode|ep)\s*\d{1,3}\b.*$/i, ' '),
+  );
+}
+
+/**
+ * Borrow TMDB's episode cards for the Archive's own files.
+ *
+ * The Archive rows keep their keys, URLs and download sizes. Only the card — season/episode number,
+ * title, still, air date, overview and runtime when the Archive did not have one — is filled from TMDB.
+ * Matching is by number first, then by episode title, then by order inside a season whose count lines
+ * up exactly; an unmatched row is left untouched rather than mislabelled.
+ */
+function enrichArchiveEpisodesFromTmdb(episodes: Episode[], tmdb: TmdbEpisode[]): Episode[] {
+  if (episodes.length === 0 || tmdb.length === 0) return episodes;
+  const byNumber = new Map<string, TmdbEpisode>();
+  const byTitle = new Map<string, TmdbEpisode[]>();
+  for (const t of tmdb) {
+    byNumber.set(t.season + ':' + t.episode, t);
+    const key = episodeTitleKey(t.name);
+    if (!key) continue;
+    const list = byTitle.get(key) || [];
+    list.push(t);
+    byTitle.set(key, list);
+  }
+  const bySeason = new Map<number, TmdbEpisode[]>();
+  for (const t of tmdb) {
+    const list = bySeason.get(t.season) || [];
+    list.push(t);
+    bySeason.set(t.season, list);
+  }
+  const archiveBySeason = new Map<number | null, Episode[]>();
+  for (const ep of episodes) {
+    const list = archiveBySeason.get(ep.season) || [];
+    list.push(ep);
+    archiveBySeason.set(ep.season, list);
+  }
+  const orderInSeason = new Map<string, number>();
+  for (const [season, list] of archiveBySeason) {
+    list.forEach((ep, i) => orderInSeason.set(String(season) + ':' + ep.key, i));
+  }
+  const firstSeason = bySeason.get(1);
+
+  const filled = episodes.map((ep) => {
+    const numbered = ep.season != null && ep.episode != null;
+    let t = numbered ? byNumber.get(ep.season + ':' + ep.episode) : undefined;
+    if (!t) {
+      const key = episodeTitleKey(ep.title);
+      const options = key ? byTitle.get(key) || [] : [];
+      if (options.length === 1) t = options[0];
+      else if (options.length > 1 && ep.season != null) t = options.find((x) => x.season === ep.season);
+    }
+    if (!t && ep.season != null) {
+      const season = bySeason.get(ep.season);
+      const mine = archiveBySeason.get(ep.season) || [];
+      if (season && season.length === mine.length) {
+        const i = orderInSeason.get(ep.season + ':' + ep.key) ?? -1;
+        if (i >= 0 && i < season.length) t = season[i];
+      }
+    }
+    if (!t && ep.season == null && firstSeason && firstSeason.length === episodes.length) {
+      const i = orderInSeason.get('null:' + ep.key) ?? -1;
+      if (i >= 0 && i < firstSeason.length) t = firstSeason[i];
+    }
+    if (!t) return ep;
+    return {
+      ...ep,
+      // Numbers the Archive could not parse are supplied by the card, so the season list groups properly.
+      season: ep.season ?? t.season,
+      episode: ep.episode ?? t.episode,
+      title: t.name || ep.title,
+      still: t.still || ep.still,
+      airDate: t.airDate || ep.airDate,
+      overview: t.overview || ep.overview,
+      seconds: ep.seconds ?? (t.runtime ? t.runtime * 60 : null),
+    };
+  });
+
+  return filled.sort(
+    (a, b) =>
+      (a.season ?? 0) - (b.season ?? 0) ||
+      (a.episode ?? 0) - (b.episode ?? 0) ||
+      a.file.localeCompare(b.file, undefined, { numeric: true }),
+  );
 }
 
 export async function loadVideoItem(id: string, source: VideoSource = 'archive'): Promise<VideoItem> {
@@ -433,7 +688,7 @@ export async function loadVideoItem(id: string, source: VideoSource = 'archive')
       a.file.localeCompare(b.file, undefined, { numeric: true })
   );
 
-  return {
+  const archiveItem: VideoItem = {
     id,
     title: first(md.title) || id,
     year: first(md.year || md.date).slice(0, 4),
@@ -443,6 +698,51 @@ export async function loadVideoItem(id: string, source: VideoSource = 'archive')
     thumb: archiveThumb(id),
     episodes,
   };
+
+  // Many community uploads carry no TMDB id, because they are not catalogue pages. Match by title and
+  // borrow only the catalogue's show metadata: the poster/title card, the season and episode counts, and
+  // the per-episode cards. The rows above keep their Archive URLs, so playback and downloads do not change;
+  // TMDB search and Archive search stay separate directories.
+  const collections = (Array.isArray(md.collection) ? md.collection : [md.collection]).map((c: unknown) =>
+    String(c).toLowerCase(),
+  );
+  const looksLikeShow =
+    collections.some((c: string) => TV_COLLECTIONS.some((t) => t.toLowerCase() === c)) ||
+    episodes.some((ep) => ep.season != null || ep.episode != null);
+  const preferredKind: 'movie' | 'show' | undefined = looksLikeShow
+    ? 'show'
+    : episodes.length === 1
+      ? 'movie'
+      : undefined;
+  try {
+    const match = await findArchiveTmdbMatch(archiveItem.title, episodes, archiveItem.year, preferredKind);
+    if (match) {
+      let tmdbList: TmdbEpisode[] = [];
+      if (match.kind === 'show') {
+        try {
+          tmdbList = await tmdbEpisodes(match.id);
+        } catch (e) {
+          console.log('[videos] TMDB episodes unavailable for ' + id + ': ' + (e instanceof Error ? e.message : String(e)));
+        }
+      }
+      const cards = match.kind === 'show' ? enrichArchiveEpisodesFromTmdb(episodes, tmdbList) : episodes;
+      const seasons = new Set(tmdbList.map((e) => e.season));
+      console.log('[videos] archive item ' + id + ' using TMDB metadata ' + match.kind + ' ' + match.id);
+      return {
+        ...archiveItem,
+        // The catalogue's poster is the title card; the Archive image service is often just a frame.
+        thumb: match.poster || archiveItem.thumb,
+        year: archiveItem.year || match.year,
+        description: archiveItem.description || match.overview,
+        episodes: cards,
+        seasonCount: match.kind === 'show' && seasons.size > 0 ? seasons.size : archiveItem.seasonCount,
+        episodeCount: match.kind === 'show' && tmdbList.length > 0 ? tmdbList.length : archiveItem.episodeCount,
+      };
+    }
+  } catch (e) {
+    console.log('[videos] TMDB metadata unavailable for ' + id + ': ' + (e instanceof Error ? e.message : String(e)));
+  }
+  return archiveItem;
 }
 
 export function formatSize(bytes: number | null): string {
